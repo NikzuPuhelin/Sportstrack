@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -155,6 +156,100 @@ class WindowSink:
 
 # ----------------------------------------------------------------------------- HTTP stream
 
+
+class FramePublisher:
+    """Latest-frame mailbox shared by any number of HTTP viewers.
+
+    ``publish`` is cheap (stores a reference); JPEG encoding happens on the viewers' threads,
+    once per frame and only while someone is actually watching.
+    """
+
+    def __init__(self, quality: int = 80):
+        self.quality = quality
+        self._cond = threading.Condition()
+        self._image: np.ndarray | None = None
+        self._seq = 0
+        self._jpeg: tuple[int, bytes] | None = None
+        self._closed = False
+        self.clients = 0
+
+    def publish(self, image: np.ndarray) -> None:
+        with self._cond:
+            self._image = image
+            self._seq += 1
+            self._cond.notify_all()
+
+    def reset(self) -> None:
+        """Forget the current picture (e.g. the session ended); waiting viewers are woken."""
+        with self._cond:
+            self._image = None
+            self._seq += 1
+            self._jpeg = None
+            self._cond.notify_all()
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+
+    def wait_frame(self, last_seq: int, timeout: float = 1.0) -> tuple[int, np.ndarray | None]:
+        with self._cond:
+            if self._seq == last_seq and not self._closed:
+                self._cond.wait(timeout)
+            return self._seq, self._image
+
+    def jpeg(self, seq: int, image: np.ndarray) -> bytes:
+        cached = self._jpeg
+        if cached is not None and cached[0] == seq:
+            return cached[1]
+        ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+        data = buf.tobytes() if ok else b""
+        self._jpeg = (seq, data)
+        return data
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+
+def stream_mjpeg(
+    handler: BaseHTTPRequestHandler, publisher: FramePublisher, idle_s: float = 0.0
+) -> None:
+    """Answer the current request with a ``multipart/x-mixed-replace`` JPEG stream.
+
+    Runs until the viewer disconnects or the publisher is closed - or, if ``idle_s`` is set, until
+    no new picture arrived for that long (so streams of a finished session do not linger).
+    """
+    handler.send_response(HTTPStatus.OK)
+    handler.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    publisher.clients += 1
+    last, silent_since = -1, time.monotonic()
+    try:
+        while not publisher.closed:
+            seq, img = publisher.wait_frame(last, timeout=1.0)
+            if img is None or seq == last:
+                if idle_s and time.monotonic() - silent_since > idle_s:
+                    return
+                continue
+            last, silent_since = seq, time.monotonic()
+            data = publisher.jpeg(seq, img)
+            handler.wfile.write(
+                b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                + str(len(data)).encode()
+                + b"\r\n\r\n"
+                + data
+                + b"\r\n"
+            )
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass  # viewer closed the tab
+    finally:
+        publisher.clients -= 1
+        handler.close_connection = True
+
+
 _PAGE = """<!doctype html><meta charset="utf-8"><title>sportstrack live</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;background:#111;color:#ddd;font:14px system-ui,sans-serif}
@@ -172,12 +267,8 @@ s.textContent=j.summary||''}catch(e){s.textContent='disconnected'}setTimeout(tic
 </script>"""
 
 
-class MjpegServer:
-    """Minimal threaded MJPEG-over-HTTP publisher.
-
-    ``publish`` is cheap (stores a reference); JPEG encoding happens on the HTTP threads, once per
-    frame and only while someone is actually watching.
-    """
+class MjpegServer(FramePublisher):
+    """Minimal threaded MJPEG-over-HTTP server for the plain ``live --display http`` viewer."""
 
     def __init__(
         self,
@@ -188,17 +279,12 @@ class MjpegServer:
         status: Callable[[], dict[str, Any]] | None = None,
         set_recording: Callable[[bool], bool] | None = None,
     ):
-        self.host, self.port, self.quality = host, port, quality
+        super().__init__(quality)
+        self.host, self.port = host, port
         self._status = status or (lambda: {})
         self._set_recording = set_recording
-        self._cond = threading.Condition()
-        self._image: np.ndarray | None = None
-        self._seq = 0
-        self._jpeg: tuple[int, bytes] | None = None
-        self._closed = False
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
-        self.clients = 0
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> str:
@@ -220,40 +306,12 @@ class MjpegServer:
         return f"http://{host}:{self.port}/"
 
     def stop(self) -> None:
-        with self._cond:
-            self._closed = True
-            self._cond.notify_all()
+        self.close()
         if self._httpd is not None:
             self._httpd.shutdown()
             self._httpd.server_close()
         if self._thread is not None:
             self._thread.join(timeout=3)
-
-    # ------------------------------------------------------------------ publishing
-    def publish(self, image: np.ndarray) -> None:
-        with self._cond:
-            self._image = image
-            self._seq += 1
-            self._cond.notify_all()
-
-    def wait_frame(self, last_seq: int, timeout: float = 1.0) -> tuple[int, np.ndarray | None]:
-        with self._cond:
-            if self._seq == last_seq and not self._closed:
-                self._cond.wait(timeout)
-            return self._seq, self._image
-
-    def jpeg(self, seq: int, image: np.ndarray) -> bytes:
-        cached = self._jpeg
-        if cached is not None and cached[0] == seq:
-            return cached[1]
-        ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
-        data = buf.tobytes() if ok else b""
-        self._jpeg = (seq, data)
-        return data
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -296,33 +354,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 
     def _stream(self) -> None:
-        srv = self.owner
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        srv.clients += 1
-        last = -1
-        try:
-            while not srv.closed:
-                seq, img = srv.wait_frame(last, timeout=1.0)
-                if img is None or seq == last:
-                    continue
-                last = seq
-                data = srv.jpeg(seq, img)
-                self.wfile.write(
-                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                    + str(len(data)).encode()
-                    + b"\r\n\r\n"
-                    + data
-                    + b"\r\n"
-                )
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass  # viewer closed the tab
-        finally:
-            srv.clients -= 1
-            self.close_connection = True
+        stream_mjpeg(self, self.owner)
 
     def do_POST(self) -> None:
         url = urlparse(self.path)

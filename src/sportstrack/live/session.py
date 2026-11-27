@@ -78,6 +78,10 @@ class LiveOptions:
     csv: bool = False  # also write players.csv / joint_angles.csv / equipment.csv / events.csv
     install_signal_handlers: bool = True
     announce: Callable[[str], None] = logger.info
+    # Hooks for a front-end (the GUI): extra consumers of each finished picture, and a callback
+    # receiving every tracked FrameResult / FrameResult2D.
+    frame_sinks: list[Callable[[Any], None]] = field(default_factory=list)
+    on_result: Callable[[Any], None] | None = None
 
 
 @dataclass
@@ -103,11 +107,23 @@ class LiveSession:
         self.url: str | None = None
         self.capture: LiveCapture | None = None
         self.controller: RecordingController | None = None
+        self.hub: OutputHub | None = None
+        self.devices: dict[str, str] = {}
+        self.recordings: list[dict[str, Any]] = []  # markers of recorded takes (also in the log)
         self.summary: dict[str, Any] | None = None
 
     def stop(self) -> None:
         """Ask the session to finish (thread-safe; the recording and log are closed properly)."""
         self.stop_event.set()
+
+    def set_recording(self, on: bool | None = None) -> bool:
+        """Start / stop recording (``None`` toggles); returns the new state.  Thread-safe."""
+        ctl = self.controller
+        if ctl is None:
+            return False
+        state = ctl.toggle() if on is None else ctl.set_recording(on)
+        self.opts.announce("recording " + ("STARTED" if state else "stopped"))
+        return state
 
     # ------------------------------------------------------------------ planning
     def _settings_for(self, model: CameraModel | None) -> CaptureSettings:
@@ -343,12 +359,14 @@ class LiveSession:
             overlay_rec, raw, origin=epoch, fps_of=lambda cid: streams[cid].fps
         )
 
-        def set_recording(on: bool | None) -> bool:
-            state = controller.toggle() if on is None else controller.set_recording(on)
-            say("recording " + ("STARTED" if state else "stopped"))
-            return state
-
-        hub = OutputHub(plan.camera_ids, tile_width=live.mosaic_tile_width, controller=controller)
+        set_recording = self.set_recording
+        self.devices = dict(plan.devices)
+        hub = self.hub = OutputHub(
+            plan.camera_ids,
+            tile_width=live.mosaic_tile_width,
+            controller=controller,
+            sinks=opts.frame_sinks,
+        )
         window, server = self._make_display(
             lambda: {**hub.status(), "cameras": capture.status(), "mode": plan.mode}, set_recording
         )
@@ -381,6 +399,13 @@ class LiveSession:
             for c in plan.camera_ids
         }
         log = JsonlExporter(out / "tracking.jsonl", meta, mode=plan.mode, cameras=cam_info)
+
+        def on_segment(path: Path, start_s: float, fps: float) -> None:
+            marker = {"kind": "overlay", "file": path.name, "start_s": start_s, "fps": fps}
+            self.recordings.append(marker)
+            log.write_marker(marker)
+
+        overlay_rec.on_segment = on_segment
         exporters: list[Exporter] = [log]
         if opts.csv and plan.mode == "3d":
             exporters.append(CsvExporter(out))
@@ -418,7 +443,7 @@ class LiveSession:
             except BaseException:
                 pipeline.close()
                 raise
-            summary = pipeline.run(max_frames=opts.max_frames)
+            summary = pipeline.run(max_frames=opts.max_frames, on_frame=opts.on_result)
         finally:
             if restore:
                 restore()
@@ -455,6 +480,7 @@ class LiveSession:
             "sets_emitted": source.sets_emitted,
             "frames_dropped_by_skew": source.frames_dropped_by_skew,
             "recorded_files": controller.files(),
+            "recordings": self.recordings,
             "output_dir": str(out),
         }
         self.summary = to_jsonable(data)

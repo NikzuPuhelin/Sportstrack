@@ -9,6 +9,7 @@ init-config          write the default (spec) configuration as YAML
 devices              list the video capture devices (webcams, capture cards) connected to this Linux box
 live                 track on live cameras: overlay on screen / in a browser, record, write a text log
 log                  read a tracking log written by `live` (info | show | csv)
+gui                  the graphical interface: live view, session replay, cameras, settings
 """
 
 from __future__ import annotations
@@ -235,6 +236,26 @@ def _cmd_live(args: argparse.Namespace) -> int:
         return 2
     print(f"done: {summary.frames} frames in {summary.wall_s:.1f}s ({summary.fps:.1f} fps average)")
     return 0
+
+
+def _cmd_gui(args: argparse.Namespace) -> int:
+    from .gui import install_launcher, run_gui
+
+    if args.install_launcher:
+        for path in install_launcher():
+            print(f"wrote {path}")
+        print("ReplayMaster now appears in your application menu.")
+        return 0
+    return run_gui(
+        args.host,
+        args.port,
+        sessions_dir=args.sessions,
+        open_browser=not args.no_browser,
+        app_mode=args.app,
+        quit_when_closed=args.quit_when_closed,
+        token=args.token,
+        extra_hosts=tuple(args.allow_host or ()),
+    )
 
 
 def _fmt3(v) -> str:
@@ -469,6 +490,34 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--duration", type=float, help="stop after this many seconds")
     lv.add_argument("--max-frames", type=int, help="stop after this many tracked frames")
     lv.set_defaults(func=_cmd_live)
+
+    gu = sub.add_parser(
+        "gui",
+        help="open the graphical interface",
+        description="Open the ReplayMaster interface: live view, session replay, cameras and settings.",
+    )
+    gu.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
+    gu.add_argument("--port", type=int, default=8765, help="port (default 8765; 0 = any free port)")
+    gu.add_argument(
+        "--sessions", help="sessions folder for this run (default: saved setting, else ./out/live)"
+    )
+    gu.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    gu.add_argument(
+        "--app", action="store_true", help="open as a standalone window (Chromium-based browsers)"
+    )
+    gu.add_argument(
+        "--quit-when-closed", action="store_true", help="exit when the window is closed"
+    )
+    gu.add_argument(
+        "--token", help="require this access token (generated automatically for non-local hosts)"
+    )
+    gu.add_argument("--allow-host", action="append", help="extra Host name to accept (repeatable)")
+    gu.add_argument(
+        "--install-launcher",
+        action="store_true",
+        help="add ReplayMaster to the application menu and exit",
+    )
+    gu.set_defaults(func=_cmd_gui)
 
     lg = sub.add_parser("log", help="read a tracking log written by `live`")
     lgs = lg.add_subparsers(dest="action", required=True)

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,8 @@ from ..types import CameraFrame, FrameResult, PersonDetection2D
 from ..viz.overlay2d import render_overlay
 from .display import MjpegServer, WindowSink, compose_mosaic, draw_hud
 from .record import RecordingController
+
+logger = logging.getLogger(__name__)
 
 
 class OutputHub:
@@ -31,10 +34,12 @@ class OutputHub:
         window: WindowSink | None = None,
         server: MjpegServer | None = None,
         controller: RecordingController | None = None,
+        sinks: Sequence[Callable[[np.ndarray], None]] = (),
     ):
         self.camera_ids = list(camera_ids)
         self.tile_width = tile_width
         self.window, self.server, self.controller = window, server, controller
+        self.sinks = list(sinks)  # extra consumers of the finished picture (e.g. the GUI)
         self._fps: float | None = None
         self._last_wall: float | None = None
         self.summary_text = ""
@@ -74,6 +79,11 @@ class OutputHub:
             self.controller.overlay.write(mosaic, timestamp)
         if self.server is not None:
             self.server.publish(mosaic)
+        for sink in self.sinks:
+            try:
+                sink(mosaic)
+            except Exception:  # a broken viewer must never stop the tracking
+                logger.exception("frame sink failed")
         if self.window is not None:
             self.window.show(mosaic)
 

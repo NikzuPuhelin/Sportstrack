@@ -19,7 +19,15 @@ from .devices import (
     parse_querycap,
     parse_source,
 )
-from .display import DisplayUnavailable, MjpegServer, WindowSink, compose_mosaic, draw_hud
+from .display import (
+    DisplayUnavailable,
+    FramePublisher,
+    MjpegServer,
+    WindowSink,
+    compose_mosaic,
+    draw_hud,
+    stream_mjpeg,
+)
 from .output import LiveOverlay, OutputHub
 from .pipeline2d import Live2DPipeline
 from .record import (
@@ -42,6 +50,7 @@ __all__ = [
     "CvGrabber",
     "DisplayUnavailable",
     "FrameGrabber",
+    "FramePublisher",
     "Live2DPipeline",
     "LiveCameraSpec",
     "LiveCapture",
@@ -69,4 +78,5 @@ __all__ = [
     "parse_querycap",
     "parse_source",
     "probe_source",
+    "stream_mjpeg",
 ]

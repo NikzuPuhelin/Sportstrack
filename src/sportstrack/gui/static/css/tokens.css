@@ -1,0 +1,106 @@
+/* ReplayMaster - design tokens.
+   Nordic: cool snow-greys, one muted accent, hairline borders, generous space.
+   Light theme "Snow", dark theme "Polar night".  The accent colour is chosen by the user
+   (js/state.js sets --accent on <html>); everything else is derived from it. */
+
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("../fonts/inter-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("../fonts/inter-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap;
+  src: url("../fonts/inter-latin-600-normal.woff2") format("woff2"); }
+
+:root {
+  color-scheme: light;
+  --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+
+  /* surfaces */
+  --bg: #f1f4f8;
+  --surface: #ffffff;
+  --surface-2: #f6f8fb;
+  --surface-3: #ebeff4;
+  --sunken: #e9edf2;
+  --line: #e3e8ee;
+  --line-strong: #cfd7e1;
+
+  /* text */
+  --text: #232a35;
+  --text-2: #586376;
+  --text-3: #86909f;
+
+  /* accent (default: Fjord) */
+  --accent: #4d709c;
+  --accent-ink: #ffffff;
+  --accent-hover: color-mix(in srgb, var(--accent) 86%, #000);
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 35%, transparent);
+
+  /* status */
+  --ok: #4f8a6b;
+  --ok-soft: rgba(79, 138, 107, 0.12);
+  --warn: #a97a2b;
+  --warn-soft: rgba(201, 149, 60, 0.15);
+  --danger: #b4505a;
+  --danger-soft: rgba(180, 80, 90, 0.11);
+  --rec: #c4444f;
+
+  /* depth */
+  --shadow-1: 0 1px 2px rgba(35, 42, 53, 0.05);
+  --shadow-2: 0 1px 2px rgba(35, 42, 53, 0.05), 0 10px 30px rgba(35, 42, 53, 0.07);
+  --shadow-3: 0 4px 12px rgba(35, 42, 53, 0.08), 0 24px 60px rgba(35, 42, 53, 0.14);
+  --backdrop: rgba(35, 42, 53, 0.38);
+  --media: #161b23;
+
+  /* shape + rhythm */
+  --r-s: 8px;
+  --r-m: 10px;
+  --r-l: 14px;
+  --r-xl: 18px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px; --s10: 40px; --s14: 56px;
+
+  --control-h: 38px;
+  --row-h: 60px;
+  --page-pad-x: 44px;
+  --card-pad: 22px;
+  --rail-w: 88px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1d222b;
+  --surface: #262c37;
+  --surface-2: #2b323e;
+  --surface-3: #343c4a;
+  --sunken: #212731;
+  --line: #343c49;
+  --line-strong: #465062;
+
+  --text: #e9edf3;
+  --text-2: #aab4c4;
+  --text-3: #7d8899;
+
+  --accent-ink: #141a22;
+  --ok: #7fbf9c;
+  --ok-soft: rgba(127, 191, 156, 0.14);
+  --warn: #deb15f;
+  --warn-soft: rgba(222, 177, 95, 0.15);
+  --danger: #dd8790;
+  --danger-soft: rgba(221, 135, 144, 0.14);
+  --rec: #ea6b76;
+
+  --accent-hover: color-mix(in srgb, var(--accent) 86%, #fff);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 30px rgba(0, 0, 0, 0.25);
+  --shadow-3: 0 4px 12px rgba(0, 0, 0, 0.3), 0 24px 60px rgba(0, 0, 0, 0.45);
+  --backdrop: rgba(10, 13, 18, 0.6);
+  --media: #12161c;
+}
+
+:root[data-density="compact"] {
+  --control-h: 32px;
+  --row-h: 48px;
+  --page-pad-x: 32px;
+  --card-pad: 16px;
+}

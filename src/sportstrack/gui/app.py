@@ -1,0 +1,634 @@
+"""The GUI's local web server: JSON API, live MJPEG view and the static single-page app.
+
+Standard library only (``http.server``).  It binds to ``127.0.0.1`` by default.  Because a page in
+your browser could otherwise talk to it, every request is checked:
+
+* the ``Host`` header must name this machine (defeats DNS-rebinding),
+* state-changing requests must carry ``Content-Type: application/json`` and, if the browser sends
+  an ``Origin``, it must be this server's own (defeats cross-site requests),
+* when bound to a non-loopback address an access token is required (``?token=...`` once, then a
+  cookie),
+* files are only ever served from the static folder or, by session id, from the sessions folder.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hmac
+import importlib.util
+import ipaddress
+import json
+import logging
+import mimetypes
+import platform
+import re
+import socket
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+
+from .. import __version__
+from ..calibration import CameraModel
+from ..live import (
+    CaptureSettings,
+    FramePublisher,
+    SourceSpec,
+    list_capture_devices,
+    load_live_rig,
+    probe_source,
+    stream_mjpeg,
+)
+from ..live.capture import CvGrabber
+from .library import SessionLibrary, SessionNotFoundError
+from .manager import SessionConflictError, SessionManager
+from .prefs import PrefsStore, cache_dir, tunables_payload
+
+logger = logging.getLogger(__name__)
+
+APP_NAME = "ReplayMaster"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_BODY = 1_000_000
+CSP = (
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+    "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
+TOKEN_COOKIE = "rm_token"
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+@dataclass
+class Request:
+    method: str
+    path: str
+    query: dict[str, str]
+    headers: Any
+    body: bytes
+    args: tuple[str, ...] = ()
+
+    def json(self) -> dict[str, Any]:
+        if not self.body:
+            return {}
+        try:
+            data = json.loads(self.body)
+        except json.JSONDecodeError as exc:
+            raise HttpError(400, f"invalid JSON: {exc.msg}") from exc
+        if not isinstance(data, dict):
+            raise HttpError(400, "expected a JSON object")
+        return data
+
+    def number(self, name: str, default: float | None = None) -> float:
+        raw = self.query.get(name)
+        if raw is None:
+            if default is None:
+                raise HttpError(400, f"missing query parameter {name!r}")
+            return default
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise HttpError(400, f"{name} must be a number") from exc
+        if value != value or value in (float("inf"), float("-inf")):
+            raise HttpError(400, f"{name} must be finite")
+        return value
+
+
+@dataclass
+class Response:
+    status: int = 200
+    body: bytes = b""
+    content_type: str = "application/json"
+    headers: dict[str, str] = field(default_factory=dict)
+    stream: Callable[[BaseHTTPRequestHandler], None] | None = None
+
+
+def json_response(obj: Any, status: int = 200) -> Response:
+    return Response(status, json.dumps(obj, allow_nan=False).encode(), "application/json")
+
+
+def _host_name(host_header: str) -> str:
+    h = host_header.strip().lower()
+    if h.startswith("["):  # [::1]:8765
+        return h[: h.find("]") + 1]
+    return h.rsplit(":", 1)[0] if ":" in h else h
+
+
+def _is_loopback(host: str) -> bool:
+    if host in ("localhost", ""):
+        return host == "localhost"
+    with contextlib.suppress(ValueError):
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    return False
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+# ----------------------------------------------------------------------------- the application
+
+
+class GuiApp:
+    def __init__(
+        self,
+        *,
+        prefs: PrefsStore | None = None,
+        token: str | None = None,
+        bind_host: str = "127.0.0.1",
+        extra_hosts: tuple[str, ...] = (),
+        session_cls=None,
+    ):
+        self.prefs = prefs or PrefsStore()
+        self.publisher = FramePublisher(quality=82)
+        kwargs = {"session_cls": session_cls} if session_cls else {}
+        self.manager = SessionManager(self.prefs, self.publisher, **kwargs)
+        self.library = SessionLibrary(lambda: self.prefs.sessions_dir, cache_dir() / "analysis")
+        self.token = token
+        self.bind_host = bind_host
+        self.last_seen: float | None = None  # monotonic time of the last browser request
+        hostname = socket.gethostname().lower()
+        self._hosts = {
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            hostname,
+            f"{hostname}.local",
+            *map(str.lower, extra_hosts),
+        }
+        self._allow_ips = not _is_loopback(bind_host)  # LAN access is by IP address
+        self.routes: list[tuple[str, re.Pattern[str], Callable[[Request], Response]]] = []
+        self._register()
+
+    # ------------------------------------------------------------------ security
+    def host_ok(self, host_header: str | None) -> bool:
+        if not host_header:
+            return False
+        name = _host_name(host_header)
+        return name in self._hosts or (self._allow_ips and _is_ip(name))
+
+    def token_ok(self, cookie_header: str | None, query_token: str | None) -> bool:
+        if not self.token:
+            return True
+        candidates = [query_token or ""]
+        for part in (cookie_header or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == TOKEN_COOKIE:
+                candidates.append(v)
+        return any(hmac.compare_digest(c.encode(), self.token.encode()) for c in candidates if c)
+
+    # ------------------------------------------------------------------ routing
+    def _route(self, method: str, pattern: str):
+        rx = re.compile("^" + pattern + "$")
+
+        def deco(fn):
+            self.routes.append((method, rx, fn))
+            return fn
+
+        return deco
+
+    def dispatch(self, req: Request) -> Response:
+        verb = "GET" if req.method == "HEAD" else req.method  # HEAD = GET without the body
+        allowed = False
+        for method, rx, fn in self.routes:
+            m = rx.match(req.path)
+            if m:
+                allowed = True
+                if method == verb:
+                    req.args = m.groups()
+                    return fn(req)
+        if allowed:
+            raise HttpError(405, "method not allowed")
+        if verb == "GET" and not req.path.startswith("/api/"):
+            return self.static(req)
+        raise HttpError(404, "not found")
+
+    def static(self, req: Request) -> Response:
+        path = req.path
+        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        target = (STATIC_DIR / rel).resolve()
+        if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
+            raise HttpError(404, "not found")
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.suffix == ".js":
+            ctype = "text/javascript"
+        if target.suffix == ".woff2":
+            ctype = "font/woff2"
+        if target.suffix == ".svg":
+            ctype = "image/svg+xml"
+        st = target.stat()
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if req.headers.get("If-None-Match") == etag:
+            return Response(304, b"", ctype, headers)
+        text = ctype.startswith("text/") or ctype.endswith("javascript")
+        return Response(
+            200, target.read_bytes(), ctype + ("; charset=utf-8" if text else ""), headers
+        )
+
+    # ------------------------------------------------------------------ endpoints
+    def _register(self) -> None:
+        r = self._route
+
+        @r("GET", r"/api/info")
+        def info(req):
+            return json_response(
+                {
+                    "name": APP_NAME,
+                    "version": __version__,
+                    "python": platform.python_version(),
+                    "platform": platform.platform(terse=True),
+                    "opencv": cv2.__version__,
+                    "models_installed": importlib.util.find_spec("ultralytics") is not None,
+                    "settings_file": str(self.prefs.path),
+                    "secured": bool(self.token),
+                }
+            )
+
+        @r("GET", r"/api/prefs")
+        def get_prefs(req):
+            return json_response(self.prefs.snapshot())
+
+        @r("PUT", r"/api/prefs")
+        def put_prefs(req):
+            return json_response(self.prefs.update(req.json()))
+
+        @r("GET", r"/api/tunables")
+        def get_tunables(req):
+            return json_response({"tunables": tunables_payload(self.prefs.tracking_overrides())})
+
+        @r("PUT", r"/api/tunables")
+        def put_tunables(req):
+            values = req.json().get("values")
+            if not isinstance(values, dict):
+                raise HttpError(400, 'expected {"values": {...}}')
+            self.prefs.set_tracking(values)
+            return json_response({"tunables": tunables_payload(self.prefs.tracking_overrides())})
+
+        # ---- cameras
+        @r("GET", r"/api/devices")
+        def devices(req):
+            devs = [d.to_dict() for d in list_capture_devices(include_unusable=True)]
+            return json_response({"devices": devs, "busy": self.manager.active})
+
+        def capture_device(path: str) -> str:
+            known = {d.path for d in list_capture_devices() if d.can_capture}
+            if path not in known:
+                raise HttpError(404, f"{path} is not a connected capture device")
+            if self.manager.active:
+                raise HttpError(409, "cameras are in use by the running session")
+            return path
+
+        @r("POST", r"/api/devices/probe")
+        def probe(req):
+            path = capture_device(str(req.json().get("path", "")))
+            res = probe_source(
+                SourceSpec(path, True), CaptureSettings(width=0, height=0, fps=0, fourcc="")
+            )
+            return json_response(
+                {
+                    "ok": res.ok,
+                    "width": res.size[0],
+                    "height": res.size[1],
+                    "fps": round(res.fps_measured, 1),
+                    "error": res.error,
+                }
+            )
+
+        @r("GET", r"/api/devices/snapshot\.jpg")
+        def snapshot(req):
+            path = capture_device(req.query.get("path", ""))
+            grabber = CvGrabber(
+                SourceSpec(path, True), CaptureSettings(width=0, height=0, fps=0, fourcc="")
+            )
+            try:
+                grabber.open()
+                img = None
+                for _ in range(8):  # the first frames of a webcam are often dark
+                    img = grabber.read()
+                    if img is None:
+                        break
+            except Exception as exc:
+                raise HttpError(503, f"cannot open {path}: {exc}") from exc
+            finally:
+                grabber.close()
+            if img is None:
+                raise HttpError(503, "the camera delivered no picture")
+            _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            return Response(200, buf.tobytes(), "image/jpeg", {"Cache-Control": "no-store"})
+
+        @r("POST", r"/api/rig/validate")
+        def rig_validate(req):
+            raw = str(req.json().get("path", "")).strip()
+            if Path(raw).suffix.lower() not in (".yaml", ".yml"):
+                return json_response({"ok": False, "error": "A rig file is a .yaml file."})
+            try:
+                rig = load_live_rig(Path(raw).expanduser())
+            except (ValueError, OSError) as exc:
+                return json_response({"ok": False, "error": str(exc)})
+            cams, all_ok = [], True
+            for c in rig.cameras:
+                entry: dict[str, Any] = {
+                    "id": c.id,
+                    "device": c.device,
+                    "latency_s": c.latency_s,
+                    "calibrated": bool(c.calibration),
+                }
+                if c.calibration:
+                    try:
+                        m = CameraModel.load(c.calibration, camera_id=c.id)
+                        entry.update(
+                            calibration_ok=True,
+                            image_size=list(m.image_size),
+                            focal_px=round(float(m.K[0, 0]), 1),
+                        )
+                    except Exception as exc:
+                        entry.update(calibration_ok=False, error=str(exc))
+                        all_ok = False
+                else:
+                    all_ok = False
+                cams.append(entry)
+            return json_response(
+                {"ok": True, "mode": "3d" if rig.calibrated and all_ok else "2d", "cameras": cams}
+            )
+
+        # ---- live session
+        @r("GET", r"/api/session")
+        def session_status(req):
+            return json_response(self.manager.status())
+
+        @r("POST", r"/api/session/start")
+        def session_start(req):
+            return json_response(self.manager.start(req.json()), 202)
+
+        @r("POST", r"/api/session/stop")
+        def session_stop(req):
+            return json_response(self.manager.stop())
+
+        @r("POST", r"/api/session/record")
+        def session_record(req):
+            on = req.json().get("on")
+            if on is not None and not isinstance(on, bool):
+                raise HttpError(400, "on must be true, false or null")
+            return json_response(self.manager.set_recording(on))
+
+        @r("POST", r"/api/session/dismiss")
+        def session_dismiss(req):
+            self.manager.dismiss_error()
+            return json_response(self.manager.status())
+
+        @r("GET", r"/live\.mjpg")
+        def live_stream(req):
+            return Response(stream=lambda h: stream_mjpeg(h, self.publisher, idle_s=10.0))
+
+        @r("GET", r"/live\.jpg")
+        def live_still(req):
+            seq, img = self.publisher.wait_frame(-1, timeout=1.0)
+            if img is None:
+                raise HttpError(503, "no live picture")
+            return Response(
+                200, self.publisher.jpeg(seq, img), "image/jpeg", {"Cache-Control": "no-store"}
+            )
+
+        # ---- sessions
+        @r("GET", r"/api/sessions")
+        def sessions(req):
+            live_id = self.manager.current_session_id
+            items = [{**i, "live": i["id"] == live_id} for i in self.library.list()]
+            return json_response({"sessions": items, "folder": str(self.library.root)})
+
+        @r("GET", r"/api/sessions/([^/]+)")
+        def session_detail(req):
+            return json_response(
+                {
+                    **self.library.detail(req.args[0]),
+                    "live": req.args[0] == self.manager.current_session_id,
+                }
+            )
+
+        @r("GET", r"/api/sessions/([^/]+)/analysis")
+        def session_analysis(req):
+            sid = req.args[0]
+            if sid == self.manager.current_session_id:
+                return json_response(
+                    {"status": "error", "error": "this session is still recording"}
+                )
+            res = self.library.analysis(sid, wait_s=min(20.0, max(0.0, req.number("wait", 3.0))))
+            if res["status"] == "done":
+                return json_response(
+                    {"status": "done", "analysis": self.library.public(res["result"])}
+                )
+            return json_response(res, 202 if res["status"] == "running" else 200)
+
+        @r("GET", r"/api/sessions/([^/]+)/frame")
+        def session_frame(req):
+            rec = self.library.frame_at(req.args[0], req.number("t"))
+            if rec is None:
+                raise HttpError(404, "no frame")
+            return json_response({"frame": rec})
+
+        @r("GET", r"/api/sessions/([^/]+)/video\.jpg")
+        def session_video(req):
+            data = self.library.video_frame(
+                req.args[0],
+                req.number("t"),
+                req.query.get("file"),
+                min(3840, max(0, int(req.number("w", 0)))),
+                min(95, max(30, int(req.number("q", 80)))),
+            )
+            if data is None:
+                raise HttpError(404, "no picture at this time")
+            return Response(200, data, "image/jpeg", {"Cache-Control": "private, max-age=60"})
+
+        @r("GET", r"/api/sessions/([^/]+)/thumb\.jpg")
+        def session_thumb(req):
+            data = self.library.thumbnail(req.args[0])
+            if data is None:
+                raise HttpError(404, "no video in this session")
+            return Response(200, data, "image/jpeg", {"Cache-Control": "private, max-age=300"})
+
+        @r("GET", r"/api/sessions/([^/]+)/files/([^/]+)")
+        def session_file(req):
+            path = self.library.file_path(req.args[0], req.args[1])
+            return Response(
+                200, path.read_bytes(), self.library.mime(path),
+                {"Content-Disposition": f'attachment; filename="{path.name}"'},
+            )  # fmt: skip
+
+        @r("GET", r"/api/sessions/([^/]+)/export\.zip")
+        def session_zip(req):
+            sid = req.args[0]
+            return Response(
+                200, self.library.csv_zip(sid), "application/zip",
+                {"Content-Disposition": f'attachment; filename="{sid}-tables.zip"'},
+            )  # fmt: skip
+
+    def close(self) -> None:
+        self.manager.shutdown()
+        self.publisher.close()
+        self.library.close()
+
+
+# ----------------------------------------------------------------------------- the server
+
+
+def _make_handler(app: GuiApp, server: GuiServer):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "ReplayMaster"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            logger.debug("%s - %s", self.address_string(), fmt % args)
+
+        # ------------------------------------------------------------- plumbing
+        def _send(self, resp: Response) -> None:
+            if resp.stream is not None:
+                resp.stream(self)
+                return
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.content_type)
+            self.send_header("Content-Length", str(len(resp.body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", CSP)
+            for k, v in resp.headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(resp.body)
+
+        def _error(self, status: int, message: str) -> None:
+            try:
+                self._send(json_response({"error": message}, status))
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True  # the browser went away before reading the answer
+
+        def _handle(self) -> None:
+            url = urlparse(self.path)
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            try:
+                app.last_seen = time.monotonic()
+                if not app.host_ok(self.headers.get("Host")):
+                    raise HttpError(403, "unexpected Host header")
+                # token handshake: /?token=... sets the cookie and redirects to a clean URL
+                if app.token and query.get("token") and not app.token_ok(None, query["token"]):
+                    raise HttpError(401, "invalid access token")
+                if app.token and query.get("token") and url.path == "/":
+                    self.send_response(HTTPStatus.FOUND)
+                    self.send_header("Location", "/")
+                    self.send_header(
+                        "Set-Cookie",
+                        f"{TOKEN_COOKIE}={app.token}; Path=/; HttpOnly; SameSite=Strict",
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if not app.token_ok(self.headers.get("Cookie"), None):
+                    raise HttpError(
+                        401, "access token required: open the URL printed by `sportstrack gui`"
+                    )
+                body = b""
+                if self.command in ("POST", "PUT"):
+                    self.close_connection = True  # refusals below leave the body unread
+                    origin = self.headers.get("Origin")
+                    if origin and origin.split("://", 1)[-1] != self.headers.get("Host"):
+                        raise HttpError(403, "cross-origin request refused")
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        raise HttpError(400, "bad Content-Length") from None
+                    if length < 0 or length > MAX_BODY:
+                        raise HttpError(413, "request too large")
+                    body = self.rfile.read(length) if length else b""
+                    if body and not (self.headers.get("Content-Type") or "").startswith(
+                        "application/json"
+                    ):
+                        raise HttpError(415, "send application/json")
+                    self.close_connection = False  # fully read: the connection can be reused
+                request = Request(self.command, url.path, query, self.headers, body)
+                if body:
+                    request.json()  # reject malformed bodies up front, whatever the endpoint
+                resp = app.dispatch(request)
+                self._send(resp)
+            except HttpError as exc:
+                self._error(exc.status, exc.message)
+            except SessionNotFoundError as exc:
+                self._error(404, f"not found: {exc.args[0]}")
+            except SessionConflictError as exc:
+                self._error(409, str(exc))
+            except ValueError as exc:
+                self._error(400, str(exc))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as exc:
+                logger.exception("request failed: %s %s", self.command, self.path)
+                with contextlib.suppress(Exception):
+                    self._error(500, f"{type(exc).__name__}: {exc}")
+
+        do_GET = do_POST = do_PUT = do_HEAD = _handle
+
+    return Handler
+
+
+class GuiServer:
+    """Owns the HTTP server and the :class:`GuiApp`; ``start()`` runs it on a thread."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        *,
+        token: str | None = None,
+        prefs: PrefsStore | None = None,
+        extra_hosts: tuple[str, ...] = (),
+        session_cls=None,
+    ):
+        self.host, self.port, self.token = host, port, token
+        self.app = GuiApp(
+            prefs=prefs,
+            token=token,
+            bind_host=host,
+            extra_hosts=extra_hosts,
+            session_cls=session_cls,
+        )
+        self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.app, self))
+        self._httpd.daemon_threads = True
+        self.port = self._httpd.server_address[1]
+        self._thread: threading.Thread | None = None
+
+    @property
+    def url(self) -> str:
+        host = "localhost" if self.host in ("127.0.0.1", "0.0.0.0", "", "::") else self.host
+        base = f"http://{host}:{self.port}/"
+        return f"{base}?token={self.token}" if self.token else base
+
+    def start(self) -> str:
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever, name="gui-http", daemon=True
+        )
+        self._thread.start()
+        return self.url
+
+    def serve_forever(self) -> None:
+        self._httpd.serve_forever()
+
+    def stop(self) -> None:
+        self.app.close()
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)

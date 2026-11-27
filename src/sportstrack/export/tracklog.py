@@ -12,6 +12,7 @@ start time.  Every following line is one frame::
     {"type": "header", "format": "sportstrack-tracking-log", "log_version": 1, "mode": "3d", ...}
     {"type": "frame",   "frame_index": 0, "timestamp_s": 0.0, "players": [...], "equipment": [...], "events": [...]}
     {"type": "frame2d", "frame_index": 0, "timestamp_s": 0.0, "cameras": {"video0": {"people": [...], ...}}}
+    {"type": "recording", "kind": "overlay", "file": "overlay_001.mp4", "start_s": 0.8, "fps": 30.0}
     {"type": "end", "frames": 1234, "duration_s": 41.1, "events": 7, "closed_cleanly": true}
 
 ``mode`` is ``"3d"`` for calibrated multi-camera tracking (positions in metres, Global IDs) or
@@ -233,6 +234,13 @@ class JsonlExporter:
         if self._frames % self._flush_every == 0:
             self._fh.flush()
 
+    def write_marker(self, marker: Mapping[str, Any]) -> None:
+        """Append a ``{"type": "recording", ...}`` record (where a recording sits on the timeline)."""
+        if self._fh.closed:
+            return
+        self._emit({"type": "recording", **to_jsonable(dict(marker))})
+        self._fh.flush()
+
     def close(self) -> None:
         if self._fh.closed:
             return
@@ -320,6 +328,10 @@ class TrackingLog:
                     continue
                 if isinstance(rec, dict):
                     yield rec
+
+    def recordings(self) -> list[dict[str, Any]]:
+        """Recording markers: ``{"kind", "file", "start_s", "fps"}`` per recorded take."""
+        return [r for r in self.records() if r.get("type") == "recording"]
 
     def raw_frames(self) -> Iterator[dict[str, Any]]:
         for rec in self.records():

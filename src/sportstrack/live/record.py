@@ -80,10 +80,18 @@ class OverlayRecorder:
     """Toggleable recorder of the annotated mosaic."""
 
     def __init__(
-        self, out_dir: str | Path, fps: float, fourcc: str = "mp4v", stem: str = "overlay"
+        self,
+        out_dir: str | Path,
+        fps: float,
+        fourcc: str = "mp4v",
+        stem: str = "overlay",
+        on_segment: Callable[[Path, float, float], None] | None = None,
     ):
         self.out_dir = Path(out_dir)
         self.fps, self.fourcc, self.stem = float(fps), fourcc, stem
+        # Called with (path, start_timestamp, fps) when a take's file is created, so the take can
+        # be located on the session timeline (the tracking log stores it as a marker).
+        self.on_segment = on_segment
         self._writer: CfrVideoWriter | None = None
         self._segment = 0
         self._lock = threading.Lock()
@@ -113,6 +121,11 @@ class OverlayRecorder:
                 self._writer = CfrVideoWriter(path, self.fps, (w, h), self.fourcc)
                 self.paths.append(path)
                 logger.info("overlay recording started: %s", path)
+                if self.on_segment is not None:
+                    try:
+                        self.on_segment(path, timestamp, self.fps)
+                    except Exception:
+                        logger.exception("recording marker callback failed")
             self._writer.write(image, timestamp)
 
     def close(self) -> None:

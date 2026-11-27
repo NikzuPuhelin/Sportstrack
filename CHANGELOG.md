@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+- **Graphical interface** (`sportstrack gui`): a local, offline-capable web app in a Nordic design
+  (light *Snow* and dark *Polar night* themes, accent colours, speed units, density) with Live,
+  Sessions, Replay, Cameras and Settings pages; responsive down to phones.
+- **Replay**: recorded video beside speed / joint-angle charts, a top-down track map, per-player
+  distance, top speed and averages, exact values at the playhead, events, keyboard control and
+  downloads (log, summary, parameters, video, CSV).
+- Personal settings: 21 tracking parameters editable in the GUI (validated like the CLI, applied to
+  GUI-started sessions) and a configurable sessions folder.
+- `sportstrack gui --app` (standalone window), `--install-launcher` (application-menu entry),
+  `--host` with automatic access token for network use.
+- Recording markers in `tracking.jsonl` locate each recorded take on the session timeline.
+- Live-session hooks for front ends (`LiveOptions.frame_sinks` / `on_result`,
+  `LiveSession.set_recording`, `FramePublisher`).
+- Request hardening: Host / Origin / content-type checks, token mode, strict CSP, id-only file access.
+
 ## 0.3.0
 
 - **Live capture on Linux** (`sportstrack live`): connected V4L2 cameras (or RTSP / video files)

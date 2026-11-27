@@ -191,6 +191,75 @@ round-tripping the log. **Not verified here:** real V4L2 hardware (no camera was
 desktop window on a real display, and the YOLO models on live frames. Expect small fixes on first
 contact with your particular cameras.
 
+## Graphical interface
+
+A calm, Nordic-styled interface for everything above: watch a live session, record it, replay it with
+its data, check your cameras and tune the tracking - without touching a terminal after the first command.
+
+```bash
+sportstrack gui                      # opens http://localhost:8765 in your browser
+sportstrack gui --app                # as a standalone window (Chromium-based browsers)
+sportstrack gui --install-launcher   # adds ReplayMaster to your Linux application menu
+```
+
+<p align="center"><img src="docs/images/gui-live.png" alt="Live view: four cameras with the tracking drawn on top, camera health, players and events" width="860"></p>
+
+| Page | What it is for |
+|---|---|
+| **Live** | The running session's picture with the tracking on top, tracking rate, camera health (fps, resolution, reconnects), players with live speeds and the event feed. Start (demo, connected cameras or a rig file), record on / off, stop. |
+| **Sessions** | Everything you have recorded, with thumbnails, search and a 2D / 3D filter. |
+| **Replay** | The recorded picture beside its data: play / scrub / step, speed and joint-angle charts with a playhead, a top-down **track map**, per-player distance / top speed / average, the exact values *at this moment*, events you can jump to, and downloads (log, summary, parameters, video, CSV tables). |
+| **Cameras** | What Linux detects, a one-click check (resolution, measured fps) and still preview per device, permission hints, and rig-file validation. |
+| **Settings** | Appearance, the tracking parameters, the sessions folder. |
+
+<p align="center">
+  <img src="docs/images/gui-replay.png" alt="Replay in the light theme" width="49%">
+  <img src="docs/images/gui-replay-dark.png" alt="Replay in the dark theme" width="49%">
+</p>
+
+**Made personal.** *Snow* (light), *Polar night* (dark) or follow the system; accent colours *Fjord*, *Pine*,
+*Frost*, *Amber* and *Lingonberry*; speeds in m/s, km/h or mph; comfortable or compact density. These are kept
+in your browser. The 21 most useful **tracking parameters** (models, confidence, association gate, smoothing,
+event thresholds, threads ...) are plain form controls, validated by the same rules as the CLI, saved on this
+computer (`~/.config/replaymaster/gui.json`) and applied to every session you start from the GUI. Changed values
+are marked and can be reset one by one.
+
+<p align="center">
+  <img src="docs/images/gui-start.png" alt="Start tracking dialog" width="32%">
+  <img src="docs/images/gui-sessions.png" alt="Sessions page" width="32%">
+  <img src="docs/images/gui-cameras.png" alt="Cameras page" width="32%">
+</p>
+
+**How Replay works.** A recorded take is located on the session timeline by a marker in `tracking.jsonl`, so the
+video, the charts and the data stay in step. The server decodes the video and sends the frame for the current
+time; analysis of the log (statistics, down-sampled chart series, an offset index for exact frame lookup) runs in
+the background the first time a session is opened and is cached in `~/.cache/replaymaster`. Keyboard: `Space`
+play / pause, `←` / `→` one frame (`Shift` = ten). *Top speed* is smoothed over 0.2 s so a single noisy frame
+cannot set a record, and *distance* is measured on a 0.2 s grid, so keypoint jitter does not count as running.
+
+**Remote and mobile.** It is a responsive web app, so it also works from a phone or tablet. Over SSH:
+`ssh -L 8765:localhost:8765 user@the-computer`, then open `http://localhost:8765`. To serve your network
+directly use `--host 0.0.0.0`: the server then generates an access token and prints a link containing it
+(`--token` sets your own). By default it listens on `127.0.0.1` only.
+
+**Safety.** The server uses only the standard library. Every request must name this machine in its `Host` header
+(blocks DNS-rebinding), state-changing requests must be same-origin JSON (blocks other web pages in your browser
+from starting sessions), only files inside the sessions folder are ever served - addressed by session id and plain file
+name, never by path - and the page carries a strict Content-Security-Policy. The interface needs no internet access: the
+typeface (Inter, SIL Open Font License, bundled with its licence) and every icon ship with it.
+
+`--install-launcher` writes `~/.local/share/applications/replaymaster.desktop` and an icon (no root needed); the
+launcher starts the window with `--app --quit-when-closed`, so closing the window also stops the server (unless
+a session is still running).
+
+**Verification status.** The back end is covered by unit and HTTP tests (settings, session library and analysis,
+the session manager, request hardening, launcher), the front end by consistency checks, and the whole interface by
+a Chromium end-to-end test (12 flows: personalisation, tracking parameters, device check, starting / recording /
+stopping a session, sessions list, replay with video / charts / map / keyboard, 2D replay, small screens,
+accessibility basics). It was exercised with the built-in demo sessions and simulated devices. **Not verified here:**
+Firefox and Safari, real cameras, the YOLO models, `--app` mode on a real desktop and the generated launcher in an
+actual application menu.
+
 ## Layout
 
 ```
@@ -208,6 +277,8 @@ src/sportstrack/
   live/         devices (V4L2 discovery), capture (threads, ring buffers, reconnect), source (multi-camera sync),
                 session (3D / 2D live pipelines), display (window, MJPEG), record (overlay + raw), rig, virtual (demo)
   export/tracklog.py   JSON Lines tracking log: writer + reader
+  gui/          app (secure local server), manager (runs sessions), library (replay data), prefs (personal settings),
+                launch (CLI + launcher), static/ (the Nordic front end: no framework, bundled Inter font)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
 ```

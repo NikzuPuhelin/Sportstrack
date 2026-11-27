@@ -1,0 +1,348 @@
+import threading
+import time
+from typing import ClassVar
+
+import numpy as np
+import pytest
+
+from sportstrack.bench import RunSummary
+from sportstrack.gui.manager import SessionConflictError, SessionManager
+from sportstrack.gui.prefs import PrefsStore
+from sportstrack.live import FramePublisher, LiveStartError
+from sportstrack.skeleton import KP, NUM_KEYPOINTS
+from sportstrack.types import (
+    CameraObservations2D,
+    EquipmentDetection2D,
+    EventType,
+    FrameResult,
+    FrameResult2D,
+    InteractionEvent,
+)
+
+from .conftest import make_equipment, make_player
+
+
+class Obj:
+    """Stand-in for a LiveCapture / OutputHub / RecordingController."""
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+    def status(self):
+        return self._status
+
+    def files(self):
+        return self._files
+
+
+class FakeSession:
+    """Same surface as LiveSession, scripted by class attributes."""
+
+    mode = "3d"
+    results: ClassVar[list] = []
+    behaviour: ClassVar = None  # callable(session) -> None; may raise
+    instances: ClassVar[list] = []
+
+    def __init__(self, cfg, opts):
+        self.cfg, self.opts = cfg, opts
+        self.stop_event = threading.Event()
+        self.out_dir = None
+        self.summary = None
+        self.recording = False
+        self.devices = {"camA": "/dev/video0"}
+        self.capture = Obj(
+            _status={
+                "camA": {
+                    "status": "online",
+                    "fps": 29.9,
+                    "frames": 12,
+                    "size": [640, 360],
+                    "reconnects": 0,
+                    "error": None,
+                }
+            }
+        )
+        self.hub = Obj(
+            _status={
+                "fps": 24.5,
+                "recording": False,
+                "record_available": True,
+                "frames": 0,
+                "summary": "",
+            }
+        )
+        self.controller = Obj(_files=[])
+        FakeSession.instances.append(self)
+
+    def stop(self):
+        self.stop_event.set()
+
+    def set_recording(self, on=None):
+        self.recording = (not self.recording) if on is None else on
+        self.hub._status["recording"] = self.recording
+        return self.recording
+
+    def run(self):
+        import pathlib
+        import tempfile
+
+        self.out_dir = pathlib.Path(tempfile.mkdtemp()) / "20261127_120000"
+        self.out_dir.mkdir()
+        self.mode = type(self).mode
+        if type(self).behaviour:
+            type(self).behaviour(self)
+        for sink in self.opts.frame_sinks:
+            sink(np.zeros((8, 8, 3), np.uint8))
+        for r in type(self).results:
+            self.opts.on_result(r)
+        self.stop_event.wait(10)
+        self.summary = {"frames": len(type(self).results)}
+        return RunSummary(frames=len(type(self).results))
+
+
+@pytest.fixture(autouse=True)
+def reset_fake():
+    FakeSession.mode, FakeSession.results, FakeSession.behaviour, FakeSession.instances = (
+        "3d",
+        [],
+        None,
+        [],
+    )
+
+
+@pytest.fixture
+def mgr(tmp_path):
+    publisher = FramePublisher()
+    m = SessionManager(
+        PrefsStore(tmp_path / "g.json", tmp_path / "sessions"), publisher, session_cls=FakeSession
+    )
+    yield m
+    m.shutdown()
+
+
+def wait_for(cond, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    raise AssertionError("timed out")
+
+
+def player(gid, speed):
+    p = make_player(gid)
+    p.n_views = np.array([2] * (NUM_KEYPOINTS - 1) + [4])
+    vel = np.full((NUM_KEYPOINTS, 3), np.nan)
+    vel[KP["left_hip"]] = vel[KP["right_hip"]] = [speed, 0, 0]
+    p.keypoint_velocity_mps = vel
+    return p
+
+
+def test_states_follow_the_first_picture(mgr):
+    st = mgr.start({"source": "demo"})
+    assert st["state"] in ("starting", "live")
+    wait_for(lambda: mgr.status()["state"] == "live")
+    assert mgr.active and mgr.current_session_id == "20261127_120000"
+    assert mgr.publisher.wait_frame(-1, 0.1)[1] is not None  # the picture reached the viewers
+
+
+def test_status_reflects_the_running_session(mgr):
+    t = 4.37
+    FakeSession.results = [
+        FrameResult(0, 1.0, [player(1, 2.0)], [make_equipment((0, 0, 1), (3, 4, 0), tid=7)], []),
+        FrameResult(
+            1, t, [player(1, 2.0), player(2, float("nan"))], [make_equipment((0, 0, 1), (3, 4, 0), tid=7), make_equipment((1, 1, 0), tid=8, label="tennis racket")],
+            [InteractionEvent(EventType.STRIKE, 1, t, 2, 7, "right_wrist", 0.2, 9.0)],
+        ),
+    ]  # fmt: skip
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["frames"] == 2)
+    st = mgr.status()
+    assert (
+        st["mode"] == "3d" and st["id"] == "20261127_120000" and st["elapsed_s"] == pytest.approx(t)
+    )
+    assert [p["id"] for p in st["players"]] == [1, 2]
+    assert st["players"][0]["speed_mps"] == pytest.approx(2.0) and st["players"][0]["views"] == 4
+    assert st["players"][1]["speed_mps"] is None  # NaN never reaches the browser
+    assert st["players"][0]["color"].startswith("#") and len(st["players"][0]["color"]) == 7
+    assert [(o["id"], o["label"]) for o in st["objects"]] == [
+        (7, "sports ball"),
+        (8, "tennis racket"),
+    ]
+    assert (
+        st["objects"][0]["speed_mps"] == pytest.approx(5.0) and st["objects"][0]["observed"] is True
+    )
+    assert st["events"] == [
+        {"t": 4.37, "type": "strike", "player": 2, "object": 7, "keypoint": "right_wrist"}
+    ]
+    assert st["cameras"]["camA"]["device"] == "/dev/video0" and st["cameras"]["camA"]["fps"] == 29.9
+    assert st["fps"] == 24.5 and st["record_available"] and not st["recording"]
+
+
+def test_2d_results_become_people_counts(mgr):
+    from sportstrack.types import PersonDetection2D
+
+    kp = np.zeros((NUM_KEYPOINTS, 3))
+    person = PersonDetection2D("camA", 3, np.zeros(4), 0.9, kp)
+    ball = EquipmentDetection2D("camA", "sports ball", np.zeros(4), 0.7)
+    FakeSession.mode = "2d"
+    FakeSession.results = [
+        FrameResult2D(
+            0,
+            0.5,
+            {
+                "camA": CameraObservations2D([person, person], [ball]),
+                "camB": CameraObservations2D([], []),
+            },
+        )
+    ]
+    mgr.start({"source": "demo", "mode": "2d"})
+    wait_for(lambda: mgr.status()["frames"] == 1)
+    st = mgr.status()
+    assert st["mode"] == "2d" and st["people"] == {"camA": 2, "camB": 0} and st["players"] == []
+    assert st["objects"] == [{"id": 1, "label": "sports ball", "speed_mps": None, "observed": True}]
+
+
+def test_events_are_newest_first_and_capped(mgr):
+    FakeSession.results = [
+        FrameResult(
+            i,
+            float(i),
+            [],
+            [],
+            [InteractionEvent(EventType.RELEASE, i, float(i), 1, 1, "left_ankle", 0.1, 5.0)],
+        )
+        for i in range(60)
+    ]
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["frames"] == 60)
+    events = mgr.status()["events"]
+    assert len(events) == 40 and events[0]["t"] == 59.0 and events[-1]["t"] == 20.0
+
+
+def test_stop_returns_to_idle_and_remembers_the_session(mgr):
+    FakeSession.results = [
+        FrameResult(
+            0,
+            1.0,
+            [player(1, 2.0)],
+            [make_equipment((0, 0, 1))],
+            [InteractionEvent(EventType.STRIKE, 0, 1.0, 1, 1, "left_wrist", 0.1, 4.0)],
+        )
+    ]
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["frames"] == 1)
+    assert mgr.status()["players"] and mgr.status()["events"]
+    st = mgr.stop()
+    assert st["state"] == "idle" and not mgr.active and mgr.current_session_id is None
+    assert st["last_session_id"] == "20261127_120000"
+    assert st["cameras"] == {} and st["mode"] is None and not st["recording"]  # nothing lingers
+    assert st["players"] == [] and st["objects"] == [] and st["events"] == [] and st["people"] == {}
+    assert mgr.publisher.wait_frame(-1, 0.1)[1] is None  # viewers get no stale picture
+    assert mgr.stop()["state"] == "idle"  # stopping twice is harmless
+    mgr.start({"source": "demo"})  # and a new session can start
+    assert wait_for(lambda: len(FakeSession.instances) == 2)
+
+
+def test_only_one_session_at_a_time(mgr):
+    mgr.start({"source": "demo"})
+    with pytest.raises(SessionConflictError, match="already running"):
+        mgr.start({"source": "demo"})
+    assert len(FakeSession.instances) == 1
+
+
+def test_recording_switch_needs_a_running_session(mgr):
+    with pytest.raises(SessionConflictError):
+        mgr.set_recording(True)
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["state"] == "live")
+    assert mgr.set_recording(True)["recording"] is True
+    assert mgr.set_recording(None)["recording"] is False  # toggles
+
+
+def test_request_and_saved_settings_become_session_options(mgr, tmp_path):
+    mgr.prefs.set_tracking({"runtime.workers": 3, "fusion.epipolar_max_dist_m": 0.3})
+    rig = tmp_path / "rig.yaml"
+    rig.write_text("cameras: []")
+    mgr.start(
+        {
+            "source": "rig",
+            "rig": str(rig),
+            "mode": "3d",
+            "record_overlay": False,
+            "record_raw": True,
+            "equipment": False,
+        }
+    )
+    wait_for(lambda: FakeSession.instances)
+    s = FakeSession.instances[0]
+    assert (
+        s.opts.rig == rig
+        and s.opts.devices == []
+        and not s.opts.demo
+        and s.opts.mode == "3d"
+        and s.opts.equipment is False
+    )
+    assert s.opts.install_signal_handlers is False and s.opts.out_dir == mgr.prefs.sessions_dir
+    assert s.opts.frame_sinks and s.opts.on_result is not None
+    assert (s.cfg.live.display, s.cfg.live.record_overlay, s.cfg.live.record_raw) == (
+        "none",
+        False,
+        True,
+    )
+    assert (
+        s.cfg.runtime.workers == 3 and s.cfg.fusion.epipolar_max_dist_m == 0.3
+    )  # the personal tracking parameters
+    mgr.stop()
+    mgr.start({"source": "devices", "devices": ["/dev/video0", "2"], "demo_cameras": 3})
+    wait_for(lambda: len(FakeSession.instances) == 2)
+    s2 = FakeSession.instances[1]
+    assert s2.opts.devices == ["/dev/video0", "2"] and s2.opts.rig is None and not s2.opts.demo
+
+
+def test_bad_requests_never_start_a_session(mgr, tmp_path):
+    for bad, message in [
+        ({"source": "rig", "rig": str(tmp_path / "nope.yaml")}, "rig file not found"),
+        ({"source": "devices"}, "at least one camera"),
+        ({"nonsense": 1}, "unknown start options"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            mgr.start(bad)
+    assert mgr.state == "idle" and not FakeSession.instances
+
+
+def test_start_errors_are_reported_and_recoverable(mgr):
+    def refuse(session):
+        raise LiveStartError(
+            "only 0 of 2 cameras delivered frames within 15s (need 2). cam1: device busy"
+        )
+
+    FakeSession.behaviour = refuse
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["state"] == "error")
+    st = mgr.status()
+    assert "device busy" in st["error"] and not mgr.active
+    assert st["last_session_id"] == "20261127_120000"
+    mgr.dismiss_error()
+    assert mgr.status()["state"] == "idle" and mgr.status()["error"] is None
+
+    def crash(session):
+        raise RuntimeError("CUDA out of memory")
+
+    FakeSession.behaviour = crash
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["state"] == "error")
+    assert "RuntimeError: CUDA out of memory" in mgr.status()["error"]
+    FakeSession.behaviour = None
+    mgr.start({"source": "demo"})  # a failed attempt does not block the next one
+    wait_for(lambda: mgr.status()["state"] == "live")
+
+
+def test_shutdown_stops_a_running_session(tmp_path):
+    m = SessionManager(
+        PrefsStore(tmp_path / "g.json", tmp_path / "s"), FramePublisher(), session_cls=FakeSession
+    )
+    m.start({"source": "demo"})
+    wait_for(lambda: m.status()["state"] == "live")
+    m.shutdown()
+    assert not m.active and FakeSession.instances[0].stop_event.is_set()
