@@ -81,3 +81,30 @@ def test_nan_observations_are_ignored(scene):
     res = triangulate_points(cams, obs, np.ones((4, 3)))
     assert res.n_views.tolist() == [2, 4, 4]
     assert np.abs(res.xyz - X_TRUE[:3]).max() < 5e-3
+
+
+def test_points_with_different_view_sets_are_each_solved_from_their_own_views(scene):
+    cams = list(scene.cameras.values())
+    obs = _observe(cams, X_TRUE)
+    conf = np.ones((4, len(X_TRUE)))
+    rng = np.random.default_rng(3)
+    for j in range(len(X_TRUE)):  # every point loses between zero and three of its views
+        for v in rng.choice(4, size=rng.integers(0, 4), replace=False):
+            conf[v, j] = 0.0
+    obs[conf == 0] = np.nan
+    res = triangulate_points(cams, obs, conf)
+    views = (conf > 0).sum(axis=0)
+    solved = views >= 2
+    assert (res.n_views[solved] == views[solved]).all() and (res.n_views[~solved] == 0).all()
+    assert np.abs(res.xyz[solved] - X_TRUE[solved]).max() < 5e-3
+    assert np.isnan(res.xyz[~solved]).all()
+
+
+def test_a_point_behind_a_camera_is_not_returned(scene):
+    cams = list(scene.cameras.values())
+    obs = _observe(cams, X_TRUE[:3])
+    obs[1] = obs[0]  # two views whose rays are parallel pixels of different cameras: garbage
+    res = triangulate_points(cams[:2], obs[:2], np.ones((2, 3)))
+    ok = np.isfinite(res.xyz).all(axis=1)
+    for X in res.xyz[ok]:
+        assert all(c.depth(X[None])[0] > 0 for c in cams[:2])

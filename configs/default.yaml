@@ -33,10 +33,38 @@ fusion:
   reid_weight: 0.25
   reproj_outlier_px: 8.0
   equipment_epipolar_max_dist_m: 0.5
+  equipment_pixel_noise_px: 2.0
   id_vote_dist_m: 0.4
   id_match_dist_m: 0.75
   id_max_speed_mps: 8.0
   id_max_age_s: 2.0
+  mode: tracks
+  track_gate_bodies: 0.55
+  track_appearance_weight: 0.5
+  track_local_id_bonus: 0.12
+  track_accel_noise_mps2: 5.0
+  track_meas_noise_m: 0.07
+  track_mono_noise_m: 0.8
+  track_mono_px: 4.0
+  track_mono_penalty: 0.15
+  track_dup_dist_m: 0.3
+  track_dup_frames: 4
+  track_confirm_hits: 2
+  track_max_coast_s: 3.0
+  track_reid_max_age_s: 12.0
+  track_max_speed_mps: 11.5
+  track_coast_tau_s: 1.0
+  track_gate_sigma: 4.0
+  track_resync_m: 0.6
+  track_seed_min_px: 3.0
+  track_min_support: 0.3
+  track_support_frames: 20
+  track_phantom_life_ratio: 0.3
+  team_clusters: 0
+  track_mature_hits: 10
+  track_young_coast_s: 0.15
+  track_view_outlier: 2.5
+  track_seed_reproj_frac: 0.02
 filtering:
   one_euro_min_cutoff: 1.0
   one_euro_beta: 5.0
@@ -44,12 +72,23 @@ filtering:
   one_euro_reset_s: 0.5
   kalman_accel_noise_mps2: 30.0
   kalman_meas_noise_m: 0.05
+  imm: true
+  kalman_accel_noise_rest_mps2: 1.0
+  kalman_accel_noise_flight_mps2: 3.0
+  imm_p_stay: 0.98
   ballistic_labels:
   - sports ball
   gravity_mps2: 9.81
   tracker_gate_m: 1.5
   max_gap_frames: 5
   confirm_hits: 2
+  carry_radius_m: 0.9
+  carry_rel_speed_mps: 5.0
+  carry_hold_s: 8.0
+  carry_gate_m: 2.5
+  rest_speed_mps: 0.6
+  rest_min_hits: 8
+  rest_hold_s: 3.0
 kinematics:
   max_gap_s: 0.25
 interactions:

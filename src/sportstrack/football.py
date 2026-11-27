@@ -645,6 +645,10 @@ class FootballScene:
         carrier = np.full(n, -1)  # index of the actor holding the ball
         g = 9.81
         T_snap0, T_snap1, T_throw0, T_throw1, T_tackle = 1.5, 2.0, 3.3, 4.6, 5.95
+
+        def at(t: float) -> int:  # frame of an event, clamped so short clips still build
+            return min(int(t * fps), n - 1)
+
         for i in range(n):
             t = i / fps
             if t < T_snap0:
@@ -653,8 +657,8 @@ class FootballScene:
                 u = (t - T_snap0) / (T_snap1 - T_snap0)
                 p0, p1 = (
                     np.array([0.15, 0.0, 0.5]),
-                    self.poses[int(T_snap1 * fps), qb, KP["left_wrist"]] * 0.5
-                    + self.poses[int(T_snap1 * fps), qb, KP["right_wrist"]] * 0.5,
+                    self.poses[at(T_snap1), qb, KP["left_wrist"]] * 0.5
+                    + self.poses[at(T_snap1), qb, KP["right_wrist"]] * 0.5,
                 )
                 ball[i] = (
                     p0
@@ -666,8 +670,8 @@ class FootballScene:
                 carrier[i] = qb
             elif t < T_throw1:  # thrown: ballistic flight from the passer's hand to the catch point
                 u = (t - T_throw0) / (T_throw1 - T_throw0)
-                p0 = self._hands(int(T_throw0 * fps), qb) + np.array([0.0, 0.0, 0.5])
-                p1 = self._hands(int(T_throw1 * fps), wr)
+                p0 = self._hands(at(T_throw0), qb) + np.array([0.0, 0.0, 0.5])
+                p1 = self._hands(at(T_throw1), wr)
                 T = T_throw1 - T_throw0
                 vz = (p1[2] - p0[2] + 0.5 * g * T * T) / T
                 tt = u * T
@@ -684,7 +688,7 @@ class FootballScene:
                 ball[i] = [h[0], h[1], max(0.13, min(h[2], 0.45))]
                 carrier[i] = wr if t < 7.2 else -1
                 if t >= 7.2:
-                    ball[i] = ball[int(7.2 * fps) - 1]
+                    ball[i] = ball[max(at(7.2) - 1, 0)]
         self.ball = ball
         self.ball_carrier = carrier
         self.sideline_ball = np.array([-3.0, -27.5, 0.13])

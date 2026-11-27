@@ -181,7 +181,13 @@ class EquipmentTracker3D:
                     if tr.holder is not None:
                         self._follow_holder(tr, by_id)
                 hold = tr.holder is not None and (t - tr.last_seen_t) <= cfg.carry_hold_s
-                if tr.misses > cfg.max_gap_frames and not hold:
+                resting = (
+                    tr.holder is None
+                    and tr.hits >= cfg.rest_min_hits
+                    and float(np.linalg.norm(tr.kf.velocity)) < cfg.rest_speed_mps
+                    and (t - tr.last_seen_t) <= cfg.rest_hold_s
+                )
+                if tr.misses > cfg.max_gap_frames and not (hold or resting):
                     continue  # gap too long
             survivors.append(tr)
         self._tracks = survivors

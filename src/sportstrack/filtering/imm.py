@@ -95,10 +95,22 @@ class IMMKalman3D:
         for f in self.filters:
             f.set_state(position, velocity)
 
+    def _weights(self) -> np.ndarray:
+        """Model weights for the reported state.
+
+        While measurements keep arriving the plain posterior is right.  While the item is *not*
+        seen, blending in a 7 % share of "free fall" would sink a ball that lies on the grass, so
+        the prediction follows the behaviour it was last observed to follow (sharpened weights).
+        """
+        if self._elapsed <= 0.0:
+            return self.mu
+        w = self.mu**4
+        return w / w.sum()
+
     @property
     def position(self) -> np.ndarray:
-        return sum(m * f.x[:3] for m, f in zip(self.mu, self.filters, strict=True))
+        return sum(m * f.x[:3] for m, f in zip(self._weights(), self.filters, strict=True))
 
     @property
     def velocity(self) -> np.ndarray:
-        return sum(m * f.x[3:] for m, f in zip(self.mu, self.filters, strict=True))
+        return sum(m * f.x[3:] for m, f in zip(self._weights(), self.filters, strict=True))

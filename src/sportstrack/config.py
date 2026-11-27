@@ -107,16 +107,26 @@ class FusionConfig:
     track_reid_max_age_s: float = 12.0  # ... then remember it this long for re-identification
     track_max_speed_mps: float = 11.5  # no footballer is faster; used to reject impossible updates
     track_coast_tau_s: float = 1.0  # an unseen player's velocity decays with this time constant
-    track_resync_m: float = (
-        0.6  # a measurement this far (plus 3 sigma) from the prediction restarts the filter
-    )
+    # A measurement further than this many sigma from the prediction (track + measurement
+    # uncertainty, plus 15 cm) is a mis-association, not a manoeuvre ...
+    track_gate_sigma: float = 4.0
+    # ... and when the *prediction* was wrong (a coasting track re-acquired), a jump this large
+    # (plus 3 sigma) restarts the filter instead of being smoothed into a bogus velocity.
+    track_resync_m: float = 0.6
     # A new track is only accepted if its cameras agree: mean reprojection error of the seed cluster
     # must stay below max(track_seed_min_px, track_seed_reproj_frac * person height in pixels).
     track_seed_min_px: float = 3.0
     # Negative evidence: a player that cameras with a clear, unobstructed view keep not seeing is a
     # phantom (typically two collinear cameras agreeing on a point nobody is standing on).
     track_min_support: float = 0.3  # share of expected camera views that must find a track ...
-    track_support_frames: int = 20  # ... measured over this many frames, else it is retired
+    track_support_frames: int = 20  # ... measured over this many frames, else it is retired -
+    track_phantom_life_ratio: float = (
+        0.3  # ... unless it has earned trust: real players are seen by
+    )
+    # 70-90 % of the cameras that should see them over their life, phantoms by ~0-5 %
+    # Teams: cluster the tracks' jersey-colour embeddings into this many groups (0 = off).  Use 2 for
+    # two teams, 3 to give the officials a group of their own.
+    team_clusters: int = 0
     track_mature_hits: int = 10  # a track needs this many updates before it may coast for long
     track_young_coast_s: float = 0.15  # ... until then it survives this long without a sighting
     track_view_outlier: float = 2.5  # a camera whose keypoints miss the fused pose by this many
@@ -144,9 +154,9 @@ class FilterConfig:
     # closely, a ballistic one (``ballistic_labels``) flies under gravity.  ``imm: false`` = the
     # single model above.
     imm: bool = True
-    kalman_accel_noise_rest_mps2: float = 1.5
+    kalman_accel_noise_rest_mps2: float = 1.0
     kalman_accel_noise_flight_mps2: float = 3.0
-    imm_p_stay: float = 0.95
+    imm_p_stay: float = 0.98
     # Ballistic gap-bridging: labels listed here are modelled as free-flying projectiles
     # (constant acceleration ``gravity_mps2`` along world -Z).  Rackets, bats and other gear
     # keep the plain constant-velocity model.  Set ``ballistic_labels: []`` to disable.
@@ -161,6 +171,12 @@ class FilterConfig:
     carry_rel_speed_mps: float = 5.0  # ... and moving with them (a thrown ball is not carried)
     carry_hold_s: float = 8.0  # how long a carried item is kept without a sighting
     carry_gate_m: float = 2.5  # re-acquisition radius grows to this while it is hidden
+    # Resting equipment: a ball lying on the grass that stops being detected (too far, edge-on,
+    # a shadow) is much more likely still there than gone, so a well-established stationary track
+    # is kept for this long instead of ``max_gap_frames``.
+    rest_speed_mps: float = 0.6
+    rest_min_hits: int = 8
+    rest_hold_s: float = 3.0
 
 
 @dataclass
@@ -270,6 +286,7 @@ def validate_config(cfg: Config) -> Config:
         (0.0 <= cfg.fusion.kp_conf_min <= 1.0, "fusion.kp_conf_min must be in [0, 1]"),
         (cfg.fusion.mode in {"tracks", "legacy"}, "fusion.mode must be tracks or legacy"),
         (cfg.fusion.track_gate_bodies > 0, "fusion.track_gate_bodies must be > 0"),
+        (0 <= cfg.fusion.team_clusters <= 6, "fusion.team_clusters must be between 0 and 6"),
         (cfg.fusion.track_max_coast_s >= 0, "fusion.track_max_coast_s must be >= 0"),
         (cfg.fusion.reproj_outlier_px > 0, "fusion.reproj_outlier_px must be > 0"),
         (cfg.filtering.max_gap_frames >= 0, "filtering.max_gap_frames must be >= 0"),

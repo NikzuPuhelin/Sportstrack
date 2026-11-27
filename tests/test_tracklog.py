@@ -292,3 +292,24 @@ def test_cli_log_show_2d(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "frame 7" in out and "track 5" in out and "2D angles" in out and "sports ball" in out
     assert yaml.safe_load("a: 1") == {"a": 1}
+
+
+def test_track_fields_survive_the_schema(tmp_path):
+    from sportstrack.export.schema import frame_to_dict
+    from sportstrack.export.tracklog import frame_from_dict
+    from sportstrack.types import Equipment3D, FrameResult
+    from tests.conftest import make_player
+
+    p = make_player(4)
+    p.predicted, p.team = True, 2
+    p.root_filtered, p.root_velocity_mps = np.array([1.0, 2.0, 0.9]), np.array([3.0, 0.0, 0.0])
+    ball = Equipment3D(1, "sports ball", np.zeros(3), np.zeros(3), False, 0.8, held_by=4)
+    back = frame_from_dict(frame_to_dict(FrameResult(0, 0.0, [p], [ball], []), extended=True))
+    (q,), (e,) = back.players, back.equipment
+    assert q.predicted and q.team == 2
+    assert np.allclose(q.root, [1.0, 2.0, 0.9]) and q.root_speed_mps == pytest.approx(3.0)
+    assert e.held_by == 4 and not e.observed
+    plain = frame_from_dict(
+        frame_to_dict(FrameResult(0, 0.0, [make_player(5)], [], []), extended=True)
+    )
+    assert plain.players[0].team is None and not plain.players[0].predicted

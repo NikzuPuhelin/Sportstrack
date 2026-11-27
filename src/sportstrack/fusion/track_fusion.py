@@ -22,6 +22,7 @@ filter on the hip centre).  Each frame:
 
 from __future__ import annotations
 
+import math
 import warnings
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
@@ -70,6 +71,8 @@ class _Track:
     cams: set[str] = field(default_factory=set)  # cameras that contributed this frame
     exp_cams: set[str] = field(default_factory=set)  # cameras that should clearly see it
     window: deque = field(default_factory=deque)  # recent (views used, views expected) pairs
+    life_ok: int = 0  # views used / expected over the whole life
+    life_exp: int = 0
     team: int | None = None
 
 
@@ -111,6 +114,8 @@ class TrackFuser:
         self._next_id = 1
         self._last_t: float | None = None
         self._dup_frames: dict[tuple[int, int], int] = {}
+        self._team_centers: np.ndarray | None = None
+        self._team_t = -1e9
         self.stats = defaultdict(int)  # counters for diagnostics
 
     # ------------------------------------------------------------------ public
@@ -137,6 +142,7 @@ class TrackFuser:
 
         self._seed(leftover, updated, t, people_by_cam)
         self._maintain(updated, t, dt)
+        self._assign_teams(t)
         return self._output(t)
 
     # ------------------------------------------------------------------ association
@@ -319,11 +325,11 @@ class TrackFuser:
         ground = float(np.hypot(ray[0], ray[1]))
         w = ray / ground if ground > 1e-6 else np.array([1.0, 0.0])  # along the line of sight
         u = np.array([-w[1], w[0]])  # across it
-        if not self._plausible(tr, meas, t, axes=(u, w)):
-            return False, {}
         dist = float(np.linalg.norm(cam_model.center - meas))
         sig_lat = max(0.06, cfg.track_mono_px * dist / float(cam_model.K[0, 0]))
         sig_dep = cfg.track_mono_noise_m * (0.7 + ground / 60.0)
+        if not self._plausible(tr, meas, t, axes=(u, w), sigma=sig_lat, sigma_along=sig_dep):
+            return False, {}
         R = np.zeros((3, 3))
         R[:2, :2] = sig_lat**2 * np.outer(u, u) + sig_dep**2 * np.outer(w, w)
         R[2, 2] = 100.0  # height is not measured
@@ -360,22 +366,27 @@ class TrackFuser:
         root: np.ndarray,
         t: float,
         axes: tuple[np.ndarray, np.ndarray] | None = None,
+        sigma: float | None = None,
+        sigma_along: float | None = None,
     ) -> bool:
-        """Reject a measurement that would need a superhuman move (a mis-association).
+        """Reject a measurement the track's own uncertainty cannot explain (a mis-association).
 
-        With ``axes = (across, along)`` the measurement is a one-camera sighting: it is judged
-        across the line of sight, and only loosely along it.
+        A tracked player is predicted to a few centimetres, so a "measurement" a metre away is a
+        different person or a bad triangulation, not a manoeuvre; a player nobody has seen for a
+        while has grown uncertainty and accepts a correspondingly larger move.  With
+        ``axes = (across, along)`` the measurement is a one-camera sighting, judged across the
+        line of sight with ``sigma`` and along it with the (larger) ``sigma_along``.
         """
-        gap = max(t - tr.last_obs_t, 1e-3)
-        allowed = (
-            0.9 + self.cfg.track_max_speed_mps * min(gap, 1.0) * 0.5 + 3.0 * tr.kf.position_std
-        )
+        cfg = self.cfg
+        pos_std = tr.kf.position_std
+        across = cfg.track_gate_sigma * math.hypot(pos_std, sigma or cfg.track_meas_noise_m) + 0.15
         delta = root[:2] - tr.kf.position[:2]
         if axes is None:
-            ok = float(np.linalg.norm(delta)) <= allowed
+            ok = float(np.linalg.norm(delta)) <= across
         else:
             u, w = axes
-            ok = abs(float(delta @ u)) <= allowed and abs(float(delta @ w)) <= allowed + 2.0
+            along = cfg.track_gate_sigma * math.hypot(pos_std, sigma_along or 1.0) + 0.15
+            ok = abs(float(delta @ u)) <= across and abs(float(delta @ w)) <= along
         if not ok:
             self.stats["implausible"] += 1
         return ok
@@ -599,6 +610,20 @@ class TrackFuser:
                 break
             pool = {c: [d for d in v if id(d) not in taken] for c, v in pool.items()}
         built = self._merge_split(built)
+        # leftovers right next to a player who was just seen, from other cameras, are that player
+        near = [(tr.kf.position, tr.cams) for tr in self.tracks.values() if tr.id in updated]
+        fresh = []
+        for item in built:
+            cluster, root = item[0], item[3]
+            if any(
+                np.linalg.norm(root[:2] - pos[:2]) < 1.5 * cfg.track_dup_dist_m
+                and not set(cluster) & cams
+                for pos, cams in near
+            ):
+                self.stats["seeds_duplicate"] += 1
+            else:
+                fresh.append(item)
+        built = fresh
         if not built:
             return
         cands = [tr for tr in self.tracks.values() if tr.id not in updated] + list(
@@ -682,7 +707,10 @@ class TrackFuser:
                 else cfg.track_young_coast_s
             )
             if t - tr.last_obs_t > limit:
-                self.lost[tid] = tr
+                if (
+                    tr.hits >= cfg.track_mature_hits
+                ):  # only a track with a real history is worth reviving
+                    self.lost[tid] = tr
                 del self.tracks[tid]
                 self.stats["lost"] += 1
         for tid in list(self.lost):
@@ -713,15 +741,17 @@ class TrackFuser:
             tr = self.tracks[tid]
             if not tr.confirmed:
                 continue
-            tr.window.append((len(tr.cams & tr.exp_cams), len(tr.exp_cams)))
+            used, exp = len(tr.cams & tr.exp_cams), len(tr.exp_cams)
+            tr.window.append((used, exp))
+            tr.life_ok, tr.life_exp = tr.life_ok + used, tr.life_exp + exp
             while len(tr.window) > cfg.track_support_frames:
                 tr.window.popleft()
             expected = sum(e for _, e in tr.window)
             if len(tr.window) < cfg.track_support_frames or expected < 2 * len(tr.window):
                 continue  # not enough clear views to judge
-            if sum(o for o, _ in tr.window) / expected < cfg.track_min_support:
-                self.lost[tid] = tr
-                del self.tracks[tid]
+            trusted = tr.life_ok / max(tr.life_exp, 1) >= cfg.track_phantom_life_ratio
+            if not trusted and sum(o for o, _ in tr.window) / expected < cfg.track_min_support:
+                del self.tracks[tid]  # a phantom must not lend its ID to somebody real
                 updated.discard(tid)
                 self.stats["phantoms_retired"] += 1
 
@@ -751,6 +781,48 @@ class TrackFuser:
             del self.tracks[drop.id]
             del self._dup_frames[(i, j)]
             self.stats["duplicates_merged"] += 1
+
+    def _assign_teams(self, t: float) -> None:
+        """Group the tracks by jersey colour (k-means on the appearance embeddings, warm-started so
+        a team keeps its label)."""
+        k = self.cfg.team_clusters
+        if k < 2:
+            return
+        tracks = [
+            tr
+            for tr in self.tracks.values()
+            if tr.confirmed and tr.embedding is not None and tr.hits >= self.cfg.track_mature_hits
+        ]
+        if len(tracks) < max(2 * k, 6):
+            return
+        X = np.stack([tr.embedding for tr in tracks])
+        X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-12)
+        if self._team_centers is None or t - self._team_t >= 2.0:
+            centers = self._team_centers
+            if centers is None:  # farthest-point initialisation: deterministic, spreads the centres
+                first = int(np.argmax(np.linalg.norm(X - X.mean(axis=0), axis=1)))
+                centers = [X[first]]
+                while len(centers) < k:
+                    d = np.min([np.linalg.norm(X - c, axis=1) for c in centers], axis=0)
+                    centers.append(X[int(np.argmax(d))])
+                centers = np.stack(centers)
+            for _ in range(10):
+                labels = np.argmin(np.linalg.norm(X[:, None] - centers[None], axis=2), axis=1)
+                new = np.stack(
+                    [
+                        X[labels == j].mean(axis=0) if (labels == j).any() else centers[j]
+                        for j in range(k)
+                    ]
+                )
+                new /= np.maximum(np.linalg.norm(new, axis=1, keepdims=True), 1e-12)
+                if np.allclose(new, centers):
+                    break
+                centers = new
+            self._team_centers, self._team_t = centers, t
+        for tr in self.tracks.values():
+            if tr.embedding is not None and tr.confirmed:
+                e = tr.embedding / max(float(np.linalg.norm(tr.embedding)), 1e-12)
+                tr.team = int(np.argmin(np.linalg.norm(self._team_centers - e, axis=1)))
 
     def _output(self, t: float) -> list[Player3D]:
         out: list[Player3D] = []
