@@ -107,7 +107,7 @@ person reads 0). Every row was run on the final code; `pytest tests/test_footbal
 | hard s1 | 99.5 % | 99.8 % | 0 (0) | 24/24 | 98.5 % | 3.1 cm | 5 | 22 | 99.4 % / 0 / 7.5 cm |
 | hard s2 | 99.7 % | 99.8 % | 1 (1) | 23/24 | 99.3 % | 3.2 cm | 6 | 19 | 99.6 % / 0 / 7.0 cm |
 
-The legacy per-frame fuser on the *same* normal / seed 0 play: MOTA 84.9 %, IDF1 73.1 %, **83 ID switches (70 while in contact) and 437 fragmentations**, only 1/24 identities clean (worst coverage 73 %), 6.7 cm typical / 16 cm worst jitter, 95 impossible jumps, 347 speed spikes, ball MOTA 90.9 % - and 1.0 fps against ~17 fps for the track-first fuser.
+The legacy per-frame fuser on the *same* normal / seed 0 play: MOTA 84.9 %, IDF1 73.1 %, **83 ID switches (70 while in contact) and 437 fragmentations**, only 1/24 identities clean (worst coverage 73 %), 6.7 cm typical / 16 cm worst jitter, 95 impossible jumps, 347 speed spikes, ball MOTA 90.9 % - and 1.0 fps against 15-17 fps for the track-first fuser.
 
 The same play simulated at lower frame rates (7.5 / 10 / 15 / 30 fps, as a slow pipeline that drops frames would see it): people stay at MOTA >= 99.8 % with no ID switches at every rate, the ball at 97 / 98 / 99.3 / 99.6 % (a throw moves 2-3 m between frames at 7.5-10 fps; track stitching re-joins it).
 
