@@ -13,4 +13,4 @@ Package layout mirrors the five pipeline stages in the MVP specification:
     live/         Live capture from connected cameras: sync, overlay, recording, text log
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

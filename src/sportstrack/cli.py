@@ -10,6 +10,8 @@ devices              list the video capture devices (webcams, capture cards) con
 live                 track on live cameras: overlay on screen / in a browser, record, write a text log
 log                  read a tracking log written by `live` (info | show | csv)
 gui                  the graphical interface: live view, session replay, cameras, settings
+evaluate             score a tracking result against ground truth - or check it without any
+benchmark            run the simulated NFL-style play (22 players in contact, a ball) and score it
 """
 
 from __future__ import annotations
@@ -528,6 +530,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="add ReplayMaster to the application menu and exit",
     )
     gu.set_defaults(func=_cmd_gui)
+
+    from .evaluation.cli import add_parsers as add_evaluation_parsers
+
+    add_evaluation_parsers(sub)
 
     lg = sub.add_parser("log", help="read a tracking log written by `live`")
     lgs = lg.add_subparsers(dest="action", required=True)

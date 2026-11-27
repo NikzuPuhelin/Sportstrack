@@ -125,3 +125,35 @@ def test_both_fusion_modes_are_available(tmp_path):
         cfg.fusion.mode = mode
         pipe = build_synthetic_pipeline(cfg, scene, tmp_path / mode)
         assert type(pipe.player_fuser) is cls
+
+
+def test_the_smallest_group_is_always_the_last_label_even_if_found_early():
+    from types import SimpleNamespace
+
+    from sportstrack.fusion.track_fusion import TrackFuser
+
+    cfg = Config()
+    cfg.fusion.team_clusters = 3
+    fuser = TrackFuser(cfg.fusion, {})
+    rng = np.random.default_rng(0)
+    base = np.eye(4)[:3]  # three jersey colours
+
+    def track_everybody(counts):
+        fuser.tracks = {}
+        for group, n in enumerate(counts):
+            for _ in range(n):
+                e = base[group] + 0.05 * rng.normal(size=4)
+                fuser.tracks[len(fuser.tracks)] = SimpleNamespace(
+                    embedding=e / np.linalg.norm(e), confirmed=True, hits=30, team=None, group=group
+                )
+
+    track_everybody(
+        (2, 3, 3)
+    )  # early on: a few players tracked, the "officials" group is not the smallest
+    fuser._assign_teams(0.0)
+    track_everybody((11, 11, 2))  # later: everybody is tracked
+    fuser._assign_teams(2.5)
+    labels = {g: {t.team for t in fuser.tracks.values() if t.group == g} for g in range(3)}
+    assert all(len(v) == 1 for v in labels.values())  # each colour is one team
+    assert labels[2] == {2}  # the two officials are the last label
+    assert labels[0] != labels[1] and not (labels[0] | labels[1]) & {2}

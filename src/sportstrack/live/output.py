@@ -17,6 +17,10 @@ from .record import RecordingController
 
 logger = logging.getLogger(__name__)
 
+FOCUS_WIDTH = (
+    1280  # width of the single-camera picture (full resolution when the camera is smaller)
+)
+
 
 class OutputHub:
     """Composes the per-camera annotated frames into one picture and fans it out.
@@ -35,11 +39,15 @@ class OutputHub:
         server: MjpegServer | None = None,
         controller: RecordingController | None = None,
         sinks: Sequence[Callable[[np.ndarray], None]] = (),
+        focus_sinks: Sequence[Callable[[np.ndarray], None]] = (),
     ):
         self.camera_ids = list(camera_ids)
         self.tile_width = tile_width
         self.window, self.server, self.controller = window, server, controller
         self.sinks = list(sinks)  # extra consumers of the finished picture (e.g. the GUI)
+        # ... and of the one camera a viewer picked, at full resolution (IDs readable)
+        self.focus_sinks = list(focus_sinks)
+        self.focus: str | None = None
         self._fps: float | None = None
         self._last_wall: float | None = None
         self.summary_text = ""
@@ -53,8 +61,19 @@ class OutputHub:
     def fps(self) -> float:
         return self._fps or 0.0
 
+    def set_focus(self, camera: str | None) -> str | None:
+        """Also publish ``camera`` at full resolution to the focus sinks (``None`` = stop)."""
+        if camera is not None and camera not in self.camera_ids:
+            raise ValueError(f"no camera {camera!r} (have {', '.join(self.camera_ids)})")
+        self.focus = camera
+        return camera
+
     def submit(
-        self, tiles: Mapping[str, np.ndarray | None], timestamp: float, info: Sequence[str] = ()
+        self,
+        tiles: Mapping[str, np.ndarray | None],
+        timestamp: float,
+        info: Sequence[str] = (),
+        focus_tile: np.ndarray | None = None,
     ) -> None:
         now = time.perf_counter()
         if self._last_wall is not None and now > self._last_wall:
@@ -86,6 +105,12 @@ class OutputHub:
                 logger.exception("frame sink failed")
         if self.window is not None:
             self.window.show(mosaic)
+        if focus_tile is not None:
+            for sink in self.focus_sinks:
+                try:
+                    sink(focus_tile)
+                except Exception:
+                    logger.exception("focus sink failed")
 
     def status(self) -> dict[str, Any]:
         return {
@@ -127,7 +152,14 @@ class LiveOverlay:
         info = [f"players {len(result.players)}", f"objects {len(result.equipment)}"]
         if result.events:
             info.append("EVENT " + ",".join(e.type.value for e in result.events))
-        self.hub.submit(tiles, result.timestamp, info)
+        focus = self.hub.focus
+        focus_tile = None
+        if focus in frames:  # the camera a viewer picked, big enough to read every ID tag
+            focus_tile = render_overlay(
+                frames[focus].image, self.cameras[focus], result.players, result.equipment,
+                people_by_cam.get(focus, ()), result.timestamp, out_width=FOCUS_WIDTH,
+            )  # fmt: skip
+        self.hub.submit(tiles, result.timestamp, info, focus_tile=focus_tile)
 
     def close(self) -> None:
         self.hub.close()

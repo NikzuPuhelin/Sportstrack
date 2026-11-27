@@ -133,6 +133,14 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     }, null, { timeout: 20000 });
     assert.match(await page.locator(".legend").innerText(), /Players|Team/);
     assert.match(await page.locator(".player-row .name").first().innerText(), /Player \d+/);
+    // pick one camera: it is shown on its own at full size (every ID tag readable), then back to the mosaic
+    await page.waitForSelector(".cam-bar button");
+    assert.equal(await page.locator(".cam-bar button").count(), 3);  // "All cameras" + the two cameras
+    await page.locator(".cam-bar button", { hasText: "cam1" }).click();
+    await page.waitForFunction(() => { const i = document.querySelector(".stage img"); return i && /focus/.test(i.src) && i.naturalWidth === 640; }, null, { timeout: 20000 });
+    assert.equal(await page.locator(".cam-bar button[aria-pressed=true]").innerText(), "cam1");
+    await page.locator(".cam-bar button", { hasText: "All cameras" }).click();
+    await page.waitForFunction(() => { const i = document.querySelector(".stage img"); return i && !/focus/.test(i.src) && i.naturalWidth > 640; }, null, { timeout: 20000 });
     const fps = parseFloat(await page.locator(".kpi .k-value").first().innerText());
     assert.ok(fps > 3, `tracking rate ${fps}`);
     const rec = page.locator(".btn-rec");

@@ -82,6 +82,7 @@ class LiveOptions:
     # Hooks for a front-end (the GUI): extra consumers of each finished picture, and a callback
     # receiving every tracked FrameResult / FrameResult2D.
     frame_sinks: list[Callable[[Any], None]] = field(default_factory=list)
+    focus_sinks: list[Callable[[Any], None]] = field(default_factory=list)  # one camera, full size
     on_result: Callable[[Any], None] | None = None
 
 
@@ -96,6 +97,9 @@ class _Plan:
     equipment: dict[str, EquipmentDetector]
     devices: dict[str, str]
     cameras: dict[str, CameraModel] | None = None
+    # False when the detectors already attach appearance features (the football demo's do, as a
+    # real Re-ID model would); True computes a colour histogram from each detection's picture
+    encode: bool = True
 
 
 class LiveSession:
@@ -125,6 +129,14 @@ class LiveSession:
         state = ctl.toggle() if on is None else ctl.set_recording(on)
         self.opts.announce("recording " + ("STARTED" if state else "stopped"))
         return state
+
+    def set_focus(self, camera: str | None) -> str | None:
+        """Also stream one camera at full size to ``opts.focus_sinks`` (``None`` stops).  Raises
+        ``ValueError`` for an unknown camera."""
+        hub = self.hub
+        if hub is None:
+            return None
+        return hub.set_focus(camera)
 
     # ------------------------------------------------------------------ planning
     def _settings_for(self, model: CameraModel | None) -> CaptureSettings:
@@ -202,6 +214,7 @@ class LiveSession:
                 },
                 devices={c: f"virtual camera ({c})" for c in ids},
                 cameras=scene.cameras,
+                encode=o.demo_scene != "football",
             )
 
         models: dict[str, CameraModel] | None = None
@@ -385,6 +398,7 @@ class LiveSession:
             tile_width=live.mosaic_tile_width,
             controller=controller,
             sinks=opts.frame_sinks,
+            focus_sinks=opts.focus_sinks,
         )
         window, server = self._make_display(
             lambda: {**hub.status(), "cameras": capture.status(), "mode": plan.mode}, set_recording
@@ -438,7 +452,7 @@ class LiveSession:
             assert plan.cameras is not None
             pipeline: TrackingPipeline | Live2DPipeline = TrackingPipeline(
                 cfg, plan.cameras, source, plan.pose, plan.equipment, exporter,
-                encoder=ColorHistogramEncoder(),
+                encoder=ColorHistogramEncoder() if plan.encode else None,
                 viewer=make_viewer(cfg.export, out, plan.cameras),
                 overlay=LiveOverlay(plan.cameras, hub),
             )  # fmt: skip

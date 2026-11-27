@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from sportstrack.config import FilterConfig, FusionConfig
 from sportstrack.filtering import EquipmentTracker3D
@@ -118,3 +119,32 @@ def test_observation_covariance_is_looser_along_the_line_of_sight():
     both = fuser.covariance(["a", "b"], point, 2.0)  # two cameras pin it down in every direction
     assert np.trace(both) < 0.05 * np.trace(cov)
     assert np.all(np.linalg.eigvalsh(both) > 0)
+
+
+def test_a_throw_that_outruns_the_gate_keeps_the_balls_id():
+    """At 10 fps a ball thrown at 20 m/s moves 2 m between frames - further than the base gate.  It
+    must not be reborn under a new ID while the old track sits frozen in the passer's hands."""
+    tracker = EquipmentTracker3D(FilterConfig())
+    qb = player(1, (0.0, 0.0))
+    first_id = None
+    for i in range(10):  # a second in the quarterback's hands
+        out = tracker.update([ball([0.2, 0.1, 1.2])], i * 0.1, [qb])
+        first_id = out[0].track_id if out else first_id
+    seen = []
+    for k in range(1, 8):  # released: 2 m per frame
+        out = tracker.update([ball([0.2 + 2.0 * k, 0.1, 1.2])], 0.9 + 0.1 * k, [qb])
+        seen.append([(e.track_id, e.observed) for e in out])
+    assert all(len(frame) <= 2 for frame in seen)  # at most the old and a tentative new one ...
+    assert seen[-1] == [(first_id, True)]  # ... which are one ball again: a single, observed track
+    assert out[0].position[0] == pytest.approx(0.2 + 2.0 * 7, abs=0.5)
+
+
+def test_a_new_ball_far_from_a_lost_one_is_a_different_ball():
+    tracker = EquipmentTracker3D(FilterConfig())
+    for i in range(12):
+        tracker.update([ball([5.0, 0.0, 0.13])], i * 0.1, [])
+    ids = set()
+    for k in range(6):  # the first ball stops being seen; a second one appears across the field
+        out = tracker.update([ball([30.0 + 0.1 * k, 12.0, 0.13])], 1.2 + 0.1 * k, [])
+        ids.update(e.track_id for e in out)
+    assert len(ids) == 2  # the old one is still held as resting, the new one has its own ID

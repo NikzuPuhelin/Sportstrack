@@ -12,6 +12,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 
+import cv2
 import numpy as np
 
 from ..bench import RunSummary, StageTimer
@@ -21,7 +22,7 @@ from ..export import Exporter
 from ..fanout import CameraFanout
 from ..types import CameraObservations2D, FrameResult2D, FrameSource, SyncedFrameSet
 from ..viz.overlay2d import render_overlay_2d
-from .output import OutputHub
+from .output import FOCUS_WIDTH, OutputHub
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +80,19 @@ class Live2DPipeline:
                 )
             n_people = max((len(o.people) for o in result.cameras.values()), default=0)
             n_objects = sum(len(o.equipment) for o in result.cameras.values())
+            focus_tile = tiles.get(self.hub.focus) if self.hub.focus else None
+            if focus_tile is not None and focus_tile.shape[1] > FOCUS_WIDTH:
+                k = FOCUS_WIDTH / focus_tile.shape[1]
+                focus_tile = cv2.resize(
+                    focus_tile,
+                    (FOCUS_WIDTH, round(focus_tile.shape[0] * k)),
+                    interpolation=cv2.INTER_AREA,
+                )
             self.hub.submit(
-                tiles, synced.timestamp, [f"people {n_people}", f"objects {n_objects}", "2D"]
+                tiles,
+                synced.timestamp,
+                [f"people {n_people}", f"objects {n_objects}", "2D"],
+                focus_tile=focus_tile,
             )
         return result
 

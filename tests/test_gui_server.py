@@ -473,9 +473,15 @@ def test_full_session_lifecycle_over_http(client, server, tmp_path):
     assert client.json("POST", "/api/session/record", {"on": False})[1]["recording"] is False
     assert client.json("POST", "/api/session/record", {"on": "yes"})[0] == 400
 
+    # one camera at full size: validated, and shown in the status
+    assert client.json("POST", "/api/session/focus", {"camera": 3})[0] == 400
+    status, st = client.json("POST", "/api/session/focus", {"camera": None})
+    assert status == 200 and st["focus"] is None
+
     status, st = client.json("POST", "/api/session/stop")
     assert status == 200 and st["state"] == "idle" and st["last_session_id"] == live_id
     assert client.json("POST", "/api/session/record", {"on": True})[0] == 409  # nothing to record
+    assert client.json("POST", "/api/session/focus", {"camera": None})[0] == 409
     assert client.get("/live.jpg")[0] == 503  # the picture is gone with the session
 
     # now it is a finished session in the library

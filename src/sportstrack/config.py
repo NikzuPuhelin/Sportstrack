@@ -171,6 +171,9 @@ class FilterConfig:
     carry_rel_speed_mps: float = 5.0  # ... and moving with them (a thrown ball is not carried)
     carry_hold_s: float = 8.0  # how long a carried item is kept without a sighting
     carry_gate_m: float = 2.5  # re-acquisition radius grows to this while it is hidden
+    # How fast equipment can move.  A gate tuned for 30 fps would lose a thrown ball at 10 fps
+    # (2 m per frame), so every gate widens with the time since the item was last seen.
+    equipment_max_speed_mps: float = 35.0
     # Resting equipment: a ball lying on the grass that stops being detected (too far, edge-on,
     # a shadow) is much more likely still there than gone, so a well-established stationary track
     # is kept for this long instead of ``max_gap_frames``.

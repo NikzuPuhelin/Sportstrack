@@ -43,6 +43,7 @@ export function mount(root, ctx) {
   const subtitle = h("p", { class: "page-sub" });
   const banners = h("div", { class: "stack" });
   const stage = h("div", { class: "stage" });
+  const camBar = h("div", { class: "segmented cam-bar", role: "group", "aria-label": "Camera view", hidden: true });
   const k = { fps: kpi("Tracking rate", "fps"), players: kpi("Players"), objects: kpi("Objects"), time: kpi("Elapsed") };
   const camsCard = h("section", { class: "card" });
   const playersCard = h("section", { class: "card" });
@@ -60,12 +61,13 @@ export function mount(root, ctx) {
       h("div", { class: "page-actions" }, pill, actions)),
     banners,
     h("div", { class: "live-grid" },
-      h("div", { class: "stack" }, stage, h("div", { class: "kpis" }, k.fps.el, k.players.el, k.objects.el, k.time.el), mapCard),
+      h("div", { class: "stack" }, camBar, stage, h("div", { class: "kpis" }, k.fps.el, k.players.el, k.objects.el, k.time.el), mapCard),
       h("aside", { class: "stack" }, camsCard, playersCard, eventsCard)));
 
   const keys = {};
   const changed = (name, value) => { const s = JSON.stringify(value); if (keys[name] === s) return false; keys[name] = s; return true; };
   let img = null;
+  let shownStream = "/live.mjpg";
   let lastState = null;
   let retryTimer = null;
 
@@ -121,16 +123,21 @@ export function mount(root, ctx) {
   function drawStage(s) {
     const mode = s.state === "live" || s.state === "stopping" ? "picture" : s.state === "starting" ? "starting" : "empty";
     if (mode === "picture") {
+      const want = s.focus ? "/live/focus.mjpg" : "/live.mjpg";  // one camera at full size, or the mosaic
       if (!img) {
         img = h("img", { alt: "Live tracking view", draggable: "false" });
         img.addEventListener("load", () => { if (img.naturalWidth) stage.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`; });
         img.addEventListener("error", () => {
           clearTimeout(retryTimer);
-          retryTimer = setTimeout(() => { if (img && ["live", "stopping"].includes(ctx.store.session?.state)) img.src = `/live.mjpg?t=${Date.now()}`; }, 1000);
+          retryTimer = setTimeout(() => { if (img && ["live", "stopping"].includes(ctx.store.session?.state)) img.src = `${shownStream}?t=${Date.now()}`; }, 1000);
         });
-        img.src = `/live.mjpg?t=${Date.now()}`;
+        shownStream = want;
+        img.src = `${want}?t=${Date.now()}`;
         render(stage, img);
         keys.stage = "picture";
+      } else if (shownStream !== want) {
+        shownStream = want;
+        img.src = `${want}?t=${Date.now()}`;
       }
       return;
     }
@@ -149,6 +156,17 @@ export function mount(root, ctx) {
           h("button", { class: "btn btn-primary", onclick: start }, icon("play", 16), "Start tracking"),
           h("button", { class: "btn btn-secondary", onclick: demo }, "Try the demo"))));
     }
+  }
+
+  function drawCamBar(s) {
+    const ids = Object.keys(s.cameras || {});
+    const show = s.state === "live" && ids.length > 1;
+    camBar.hidden = !show;
+    if (!show || !changed("cambar", [ids, s.focus])) return;
+    const pick = (camera) => act(() => api.post("/api/session/focus", { camera }));
+    render(camBar,
+      h("button", { type: "button", "aria-pressed": String(!s.focus), onclick: () => pick(null), title: "All cameras tiled" }, "All cameras"),
+      ...ids.map((id) => h("button", { type: "button", "aria-pressed": String(s.focus === id), onclick: () => pick(id), title: `${id} at full size - every ID tag readable` }, id)));
   }
 
   function drawKpis(s) {
@@ -231,7 +249,7 @@ export function mount(root, ctx) {
     if (!s) return;
     if (lastState && lastState !== s.state && lastState === "live" && s.state === "idle") toast("Session saved");
     lastState = s.state;
-    drawPill(s); drawActions(s); drawBanners(s); drawStage(s); drawKpis(s); drawCameras(s); drawPlayers(s); drawMap(s); drawEvents(s);
+    drawPill(s); drawActions(s); drawBanners(s); drawCamBar(s); drawStage(s); drawKpis(s); drawCameras(s); drawPlayers(s); drawMap(s); drawEvents(s);
   }
 
   const offSession = onSession(update);

@@ -278,3 +278,18 @@ def test_unreadable_rig_is_reported(tmp_path):
     (tmp_path / "bad.yaml").write_text("cameras: [{id: a}]")
     with pytest.raises(LiveStartError, match="needs 'id' and 'device'"):
         _session(tmp_path / "o", rig=tmp_path / "bad.yaml").run()
+
+
+def test_the_football_demo_plays_once_and_holds_its_last_moment():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from sportstrack.live.virtual import _held_frame, _scene_frame
+    from sportstrack.types import CameraFrame
+
+    scene = SimpleNamespace(n_frames=135)
+    frame = lambda k: CameraFrame("cam1", 0, 0.0, np.zeros((2, 2, 3), np.uint8), k, 0.0)  # noqa: E731
+    assert [_held_frame(scene, frame(k)).index for k in (0, 134, 135, 10_000)] == [0, 134, 134, 134]
+    # the walking demo, in contrast, bounces back and forth
+    assert [_scene_frame(scene, frame(k)).index for k in (134, 135, 136)] == [134, 133, 132]

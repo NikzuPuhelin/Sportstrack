@@ -69,13 +69,26 @@ class FakeSession:
                 "record_available": True,
                 "frames": 0,
                 "summary": "",
-            }
+            },
+            camera_ids=["camA", "camB"],
+            focus=None,
         )
+
+        def set_focus(camera):
+            if camera is not None and camera not in self.hub.camera_ids:
+                raise ValueError(f"no camera {camera!r}")
+            self.hub.focus = camera
+            return camera
+
+        self.hub.set_focus = set_focus
         self.controller = Obj(_files=[])
         FakeSession.instances.append(self)
 
     def stop(self):
         self.stop_event.set()
+
+    def set_focus(self, camera):
+        return self.hub.set_focus(camera)
 
     def set_recording(self, on=None):
         self.recording = (not self.recording) if on is None else on
@@ -376,3 +389,26 @@ def test_demo_scene_reaches_the_session(mgr):
     mgr.stop()
     with pytest.raises(ValueError, match="demo_scene"):
         mgr.start({"source": "demo", "demo_scene": "cricket"})
+
+
+def test_one_camera_can_be_shown_at_full_size(mgr):
+    mgr.start({"source": "demo"})
+    wait_for(lambda: FakeSession.instances and mgr.status()["state"] == "live")
+    assert mgr.status()["focus"] is None
+    assert mgr.set_focus("camA")["focus"] == "camA"
+    assert FakeSession.instances[0].hub.focus == "camA"
+    with pytest.raises(ValueError, match="no camera"):
+        mgr.set_focus("camZ")
+    assert mgr.status()["focus"] == "camA"  # a bad request changes nothing
+    assert mgr.set_focus(None)["focus"] is None
+    mgr.stop()
+    with pytest.raises(SessionConflictError):
+        mgr.set_focus("camA")
+    assert mgr.status()["focus"] is None
+
+
+def test_the_focus_picture_has_its_own_stream(mgr):
+    mgr._on_focus_picture(np.zeros((4, 4, 3), np.uint8))
+    seq, img = mgr.focus_publisher.wait_frame(-1, timeout=0.1)
+    assert img is not None and seq >= 1
+    assert mgr.publisher.wait_frame(-1, timeout=0.05)[1] is None  # the mosaic stream is separate

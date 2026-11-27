@@ -7,7 +7,8 @@ true stick figures and ball) as seen from one calibrated camera.  The matching
 with realistic pixel noise, so every stage - capture, synchronisation, fusion, filtering, overlay,
 recording, logging - runs exactly as it would on real cameras.
 
-The scene is played back and forth (ping-pong) so a demo can run indefinitely without jumps.
+The walking scene is played back and forth (ping-pong) so a demo can run indefinitely without
+jumps; the football play runs once and holds its last moment.
 
 ``football`` is the demanding demo: the scripted NFL-style play of :mod:`sportstrack.football` with
 22 players and two officials in contact, a ball that is snapped, thrown, caught and lost in a pile,
@@ -89,6 +90,12 @@ class VirtualCamera:
 
 def _scene_frame(scene: SyntheticScene | FootballScene, frame: CameraFrame) -> CameraFrame:
     return dataclasses.replace(frame, index=pingpong(frame.source_index, scene.n_frames))
+
+
+def _held_frame(scene: FootballScene, frame: CameraFrame) -> CameraFrame:
+    """The play runs once and then holds its last moment: played backwards, players and ball would
+    reverse in an instant - no tracker should be asked to follow that."""
+    return dataclasses.replace(frame, index=min(frame.source_index, scene.n_frames - 1))
 
 
 class DemoPoseTracker:
@@ -211,7 +218,7 @@ class FootballVirtualCamera:
         delay = self._epoch + self._k / self.fps - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        jpeg = self._frames[self.camera_id][pingpong(self._k, self.scene.n_frames)]
+        jpeg = self._frames[self.camera_id][min(self._k, self.scene.n_frames - 1)]
         self._k += 1
         return cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
 
@@ -226,7 +233,7 @@ class FootballDemoPoseTracker:
         self.scene, self._inner = scene, FootballPoseTracker(scene, camera_id)
 
     def track(self, frame: CameraFrame) -> list[PersonDetection2D]:
-        return self._inner.track(_scene_frame(self.scene, frame))
+        return self._inner.track(_held_frame(self.scene, frame))
 
 
 class FootballDemoEquipmentDetector:
@@ -234,4 +241,4 @@ class FootballDemoEquipmentDetector:
         self.scene, self._inner = scene, FootballEquipmentDetector(scene, camera_id)
 
     def detect(self, frame: CameraFrame) -> list[EquipmentDetection2D]:
-        return self._inner.detect(_scene_frame(self.scene, frame))
+        return self._inner.detect(_held_frame(self.scene, frame))

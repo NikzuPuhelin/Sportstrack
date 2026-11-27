@@ -37,9 +37,11 @@ class SessionManager:
         prefs: PrefsStore,
         publisher: FramePublisher,
         *,
+        focus_publisher: FramePublisher | None = None,
         session_cls: type[LiveSession] = LiveSession,
     ):
         self.prefs, self.publisher, self._session_cls = prefs, publisher, session_cls
+        self.focus_publisher = focus_publisher or FramePublisher(quality=88)
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
         self._session: LiveSession | None = None
@@ -59,6 +61,7 @@ class SessionManager:
         self._events: deque[dict[str, Any]] = deque(maxlen=40)
         self._messages: deque[str] = deque(maxlen=60)
         self._summary: dict[str, Any] | None = None
+        self.focus: str | None = None  # the camera shown at full size, if any
 
     @property
     def active(self) -> bool:
@@ -79,6 +82,9 @@ class SessionManager:
             with self._lock:
                 if self.state == "starting":
                     self.state = "live"
+
+    def _on_focus_picture(self, image) -> None:
+        self.focus_publisher.publish(image)
 
     def _on_result(self, result: FrameResult | FrameResult2D) -> None:
         with self._lock:
@@ -147,6 +153,7 @@ class SessionManager:
             install_signal_handlers=False,
             announce=self._announce,
             frame_sinks=[self._on_picture],
+            focus_sinks=[self._on_focus_picture],
             on_result=self._on_result,
         )
         with self._lock:
@@ -156,6 +163,7 @@ class SessionManager:
             self.state = "starting"
             self._started = time.monotonic()
             self.publisher.reset()
+            self.focus_publisher.reset()
             self._session = self._session_cls(cfg, opts)
             self._thread = threading.Thread(target=self._run, name="gui-session", daemon=True)
             self._thread.start()
@@ -181,6 +189,8 @@ class SessionManager:
                 self._events.clear()  # and so is what it showed
                 self.state = "error" if self.error else "idle"
             self.publisher.reset()
+            self.focus_publisher.reset()
+            self.focus = None
 
     def _fail(self, message: str) -> None:
         with self._lock:
@@ -202,6 +212,19 @@ class SessionManager:
         if not self.active or session is None or session.controller is None:
             raise SessionConflictError("no session is running")
         session.set_recording(on)
+        return self.status()
+
+    def set_focus(self, camera: str | None) -> dict[str, Any]:
+        """Show ``camera`` at full size (IDs readable); ``None`` goes back to the mosaic.
+        Raises :class:`SessionConflictError` (nothing running) or ``ValueError`` (no such camera)."""
+        session = self._session
+        if not self.active or session is None or session.hub is None:
+            raise SessionConflictError("no session is running")
+        session.set_focus(camera)
+        with self._lock:
+            self.focus = camera
+        if camera is None:
+            self.focus_publisher.reset()
         return self.status()
 
     def dismiss_error(self) -> None:
@@ -228,6 +251,7 @@ class SessionManager:
                 "fps": 0.0,
                 "recording": False,
                 "record_available": False,
+                "focus": None,
                 "cameras": {},
                 "players": list(self._players),
                 "people": dict(self._people),
@@ -250,6 +274,7 @@ class SessionManager:
             if s.controller is not None:
                 out["files"] = [Path(f).name for f in s.controller.files()]
             out["elapsed_s"] = round(self._elapsed, 2)
+            out["focus"] = self.focus
         return out
 
 

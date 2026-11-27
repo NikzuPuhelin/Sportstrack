@@ -137,3 +137,49 @@ def tables_from_log(
             }
         )
     return {"players": players, "equipment": equipment}, {"players": speeds}, times
+
+
+def boxes_from_log(
+    path: str | Path, camera: str | None = None
+) -> tuple[list[dict[int, np.ndarray]], list[float], str]:
+    """A 2D tracking log -> (per-frame ``{local_track_id: x1, y1, x2, y2}``, timestamps, camera).
+
+    The IDs are the camera's own tracker's (BoT-SORT / ByteTrack), the only identities a 2D log has.
+    """
+    from ..export import TrackingLog
+
+    log = TrackingLog(path)
+    if log.mode != "2d":
+        raise ValueError(f"{path} is a {log.mode} log; use tables_from_log for 3d logs")
+    ids = log.camera_ids
+    if camera is None:
+        if len(ids) != 1:
+            raise ValueError(
+                f"the log has several cameras ({', '.join(ids)}); choose one with --camera"
+            )
+        camera = ids[0]
+    elif camera not in ids:
+        raise ValueError(f"no camera {camera!r} in the log (it has {', '.join(ids)})")
+    table: list[dict[int, np.ndarray]] = []
+    times: list[float] = []
+    for rec in log.raw_frames():
+        times.append(float(rec["timestamp_s"]))
+        people = rec.get("cameras", {}).get(camera, {}).get("people", [])
+        table.append(
+            {
+                int(p["local_track_id"]): np.asarray(p["bbox_xyxy"], dtype=float)
+                for p in people
+                if int(p["local_track_id"]) >= 0
+            }
+        )
+    return table, times, camera
+
+
+def predicted_from_log(path: str | Path) -> list[dict[int, bool]]:
+    """Per frame, which players the tracker only extrapolated (3d logs written by this version)."""
+    from ..export import TrackingLog
+
+    return [
+        {int(p["global_id"]): bool(p.get("predicted", False)) for p in rec.get("players", [])}
+        for rec in TrackingLog(path).raw_frames()
+    ]

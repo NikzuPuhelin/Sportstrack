@@ -191,3 +191,52 @@ def test_jpeg_is_encoded_once_per_frame(server):
     seq, img = server.wait_frame(-1)
     a = server.jpeg(seq, img)
     assert server.jpeg(seq, img) is a
+
+
+def test_hub_publishes_the_chosen_camera_at_full_size_to_the_focus_sinks():
+    from sportstrack.live.output import OutputHub
+
+    got, mosaic = [], []
+    hub = OutputHub(["a", "b"], sinks=[mosaic.append], focus_sinks=[got.append])
+    tiles = {"a": _img(), "b": _img()}
+    hub.submit(tiles, 0.0)  # nothing asked for: nothing sent
+    assert got == [] and len(mosaic) == 1
+    assert hub.set_focus("b") == "b" and hub.focus == "b"
+    big = _img(size=(1280, 720))
+    hub.submit(tiles, 0.1, focus_tile=big)
+    assert got == [big] and len(mosaic) == 2
+    with pytest.raises(ValueError, match="no camera"):
+        hub.set_focus("c")
+    assert hub.set_focus(None) is None and hub.focus is None
+
+
+def test_a_broken_focus_viewer_never_stops_the_tracking():
+    from sportstrack.live.output import OutputHub
+
+    def boom(_img):
+        raise RuntimeError("viewer gone")
+
+    hub = OutputHub(["a"], focus_sinks=[boom])
+    hub.submit({"a": _img()}, 0.0, focus_tile=_img())  # must not raise
+
+
+def test_the_live_overlay_renders_the_focused_camera_large():
+    import numpy as np
+
+    from sportstrack.calibration import CameraModel, Intrinsics, look_at
+    from sportstrack.live.output import FOCUS_WIDTH, LiveOverlay, OutputHub
+    from sportstrack.types import CameraFrame, FrameResult
+
+    K = np.array([[1100.0, 0, 960], [0, 1100.0, 540], [0, 0, 1.0]])
+    R, t = look_at(np.array([0.0, -20.0, 6.0]), np.array([0.0, 0.0, 1.0]))
+    cam = CameraModel.from_intrinsics("a", Intrinsics((1920, 1080), K, np.zeros(5)), R, t)
+    big: list = []
+    hub = OutputHub(["a"], tile_width=480, focus_sinks=[big.append])
+    overlay = LiveOverlay({"a": cam}, hub)
+    frame = CameraFrame("a", 0, 0.0, np.zeros((1080, 1920, 3), np.uint8))
+    overlay.write({"a": frame}, FrameResult(0, 0.0, [], [], []), {})
+    assert big == []  # not asked for
+    hub.set_focus("a")
+    overlay.write({"a": frame}, FrameResult(1, 0.1, [], [], []), {})
+    assert len(big) == 1 and big[0].shape[1] == FOCUS_WIDTH and big[0].shape[1] > 480
+    overlay.close()

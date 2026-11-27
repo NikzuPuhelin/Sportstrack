@@ -29,6 +29,7 @@ class _Track:
     last_seen_t: float = 0.0
     holder: int | None = None  # player it is assumed to be hidden with
     holder_offset: np.ndarray | None = None
+    last_obs_pos: np.ndarray | None = None  # where it was last actually seen
     proximity: dict[int, float] = field(default_factory=dict)  # recent closeness to each player
 
 
@@ -121,6 +122,50 @@ class EquipmentTracker3D:
             return
         tr.kf.set_state(root + tr.holder_offset, _root_velocity(p))
 
+    def _stitch(self, t: float) -> None:
+        """A track that has just been confirmed continues a lost one when running its own motion
+        backwards leads to where the lost one was last seen.
+
+        That is a thrown ball that moved too far between two frames to be matched (a slow
+        pipeline, dropped frames) or a fumble that squirts out of a pile: without this it would be
+        reborn under a new ID while the old track sat frozen as a ghost.
+        """
+        cfg = self.cfg
+        if cfg.confirm_hits < 2:
+            return
+        newly = [tr for tr in self._tracks if tr.observed and tr.hits == cfg.confirm_hits]
+        for new in newly:
+            best: tuple[float, _Track] | None = None
+            for old in self._tracks:
+                if (
+                    old is new
+                    or old.observed
+                    or old.label != new.label
+                    or old.hits < cfg.confirm_hits
+                    or old.last_obs_pos is None
+                ):
+                    continue
+                dt = t - old.last_seen_t
+                if not 0.0 < dt <= max(cfg.carry_hold_s, cfg.rest_hold_s):
+                    continue
+                back = new.kf.position - new.kf.velocity * dt
+                tol = 2.0 * cfg.tracker_gate_m + 0.5 * cfg.gravity_mps2 * min(dt, 1.0) ** 2
+                d = float(np.linalg.norm(back - old.last_obs_pos))
+                if d <= tol and (best is None or d < best[0]):
+                    best = (d, old)
+            if best is not None:
+                old = best[1]
+                old.kf, old.misses, old.observed = new.kf, 0, True
+                old.hits += new.hits
+                old.score, old.last_seen_t, old.last_obs_pos = (
+                    new.score,
+                    new.last_seen_t,
+                    new.last_obs_pos,
+                )
+                old.holder = old.holder_offset = None
+                old.proximity = new.proximity
+                self._tracks.remove(new)
+
     # ------------------------------------------------------------------ update
     def update(
         self,
@@ -138,12 +183,17 @@ class EquipmentTracker3D:
 
         def gate(tr: _Track) -> float:
             age = t - tr.last_seen_t
-            if tr.holder is None:
-                # a fast item that has not been seen for a while (frames were dropped, the
-                # pipeline is slower than the cameras) may be a long way from where it was
-                slack = 0.3 * float(np.linalg.norm(tr.kf.velocity)) * max(0.0, age - 1.0 / 30.0)
-                return cfg.tracker_gate_m + min(slack, 4.0)
-            return min(cfg.carry_gate_m, cfg.tracker_gate_m + 0.5 * age)
+            # time beyond one frame at the rate the base gate was tuned for (30 fps): the longer an
+            # item has been out of sight (frames dropped, a slow pipeline) the further it may be
+            extra = max(0.0, age - 1.0 / 30.0)
+            reach = cfg.equipment_max_speed_mps * extra
+            if tr.holder is not None:  # around the holder - but a release can fling it far away
+                return min(cfg.carry_gate_m + 0.5 * reach, 8.0)
+            if tr.hits < cfg.confirm_hits:  # no velocity yet: allow any plausible travel
+                return cfg.tracker_gate_m + min(0.5 * reach, 4.0)
+            return cfg.tracker_gate_m + min(
+                0.3 * float(np.linalg.norm(tr.kf.velocity)) * extra, 4.0
+            )
 
         matched_tracks: set[int] = set()
         matched_obs: set[int] = set()
@@ -168,6 +218,7 @@ class EquipmentTracker3D:
                     tr.kf.update(obs.position, obs.cov)
                     tr.hits, tr.misses, tr.observed = tr.hits + 1, 0, True
                     tr.score, tr.last_seen_t = obs.score, t
+                    tr.last_obs_pos = np.asarray(obs.position, float).copy()
                     tr.holder = tr.holder_offset = None
                     self._note_proximity(tr, players)
                     matched_tracks.add(ti[r])
@@ -205,10 +256,13 @@ class EquipmentTracker3D:
                     last_t=t,
                     score=obs.score,
                     last_seen_t=t,
+                    last_obs_pos=np.asarray(obs.position, float).copy(),
                 )
                 self._note_proximity(tr, players)
                 self._tracks.append(tr)
                 self._next_id += 1
+
+        self._stitch(t)
 
         return [
             Equipment3D(

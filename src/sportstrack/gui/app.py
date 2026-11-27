@@ -156,7 +156,10 @@ class GuiApp:
         self.prefs = prefs or PrefsStore()
         self.publisher = FramePublisher(quality=82)
         kwargs = {"session_cls": session_cls} if session_cls else {}
-        self.manager = SessionManager(self.prefs, self.publisher, **kwargs)
+        self.focus_publisher = FramePublisher(quality=88)
+        self.manager = SessionManager(
+            self.prefs, self.publisher, focus_publisher=self.focus_publisher, **kwargs
+        )
         self.library = SessionLibrary(lambda: self.prefs.sessions_dir, cache_dir() / "analysis")
         self.token = token
         self.bind_host = bind_host
@@ -386,6 +389,18 @@ class GuiApp:
                 raise HttpError(400, "on must be true, false or null")
             return json_response(self.manager.set_recording(on))
 
+        @r("POST", r"/api/session/focus")
+        def session_focus(req):
+            camera = req.json().get("camera")
+            if camera is not None and not isinstance(camera, str):
+                raise HttpError(400, "camera must be a camera id or null")
+            try:
+                return json_response(self.manager.set_focus(camera))
+            except SessionConflictError as exc:
+                raise HttpError(409, str(exc)) from exc
+            except ValueError as exc:
+                raise HttpError(400, str(exc)) from exc
+
         @r("POST", r"/api/session/dismiss")
         def session_dismiss(req):
             self.manager.dismiss_error()
@@ -394,6 +409,10 @@ class GuiApp:
         @r("GET", r"/live\.mjpg")
         def live_stream(req):
             return Response(stream=lambda h: stream_mjpeg(h, self.publisher, idle_s=10.0))
+
+        @r("GET", r"/live/focus\.mjpg")
+        def focus_stream(req):
+            return Response(stream=lambda h: stream_mjpeg(h, self.focus_publisher, idle_s=10.0))
 
         @r("GET", r"/live\.jpg")
         def live_still(req):
@@ -480,6 +499,7 @@ class GuiApp:
     def close(self) -> None:
         self.manager.shutdown()
         self.publisher.close()
+        self.focus_publisher.close()
         self.library.close()
 
 

@@ -17,7 +17,7 @@ const SCENES = [
 ];
 const SCENE_HINT = {
   walk: "Two players walking back and forth with a bouncing ball.",
-  football: "An NFL-style play: 22 players and 2 officials in contact, a ball that is snapped, thrown and lost in a pile.",
+  football: "An NFL-style play: 22 players and 2 officials in contact, a ball that is snapped, thrown and lost in a pile. Plays once, then holds the last moment.",
 };
 const MODES = [
   ["auto", "Auto"],

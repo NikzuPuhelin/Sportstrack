@@ -47,6 +47,95 @@ so this validates the geometry and logic, **not** real-world accuracy):
 | ball position error / frames tracked | ~2 cm / 99 % |
 | reprojection error | ~0.7 px |
 
+## Many players at once: IDs that survive collisions
+
+Crowds are where trackers lose people: bodies overlap, a camera's own tracker swaps two IDs, rays
+from different players nearly intersect, and players vanish behind each other for seconds. The
+default fusion (`fusion.mode: tracks`) therefore treats every player as a **track** with a motion
+model instead of re-clustering detections from scratch every frame:
+
+* each player is a Kalman track on the hip centre; every frame it is reprojected into every camera and
+  the detections are assigned by *pose agreement* (Hungarian), so neighbours a metre apart stay apart;
+* a camera whose keypoints do not fit the fused pose is dropped for that frame (its own tracker swapped
+  two people); a single camera still updates a track - trusted across its line of sight, loose along it;
+* a player nobody sees **coasts** (output flagged `predicted`) and keeps his ID; lost tracks are re-identified;
+* a new ID needs several cameras to agree, and *phantoms* - two collinear cameras agreeing on a point nobody
+  stands on - are rejected by the cameras that should see that spot and do not;
+* equipment gets per-observation covariance from the camera geometry, an IMM filter (rest / manoeuvre /
+  flight) and a **carry hold**: a ball that vanishes in a tackle keeps its ID and follows the player it was with;
+* jersey colours are clustered online into teams (`fusion.team_clusters`).
+
+`fusion.mode: legacy` keeps the original per-frame fuser for comparison.
+
+**Clear IDs.** Overlays draw a large number tag in the team colour above every player (tags in a scrum are
+stacked so none hides another), a team-coloured ring on the ground, a ghosted skeleton with a dashed ring for a
+player nobody can see, and a ball tag that says whose hands a hidden ball is believed to be in. The GUI's Live
+page adds a top-down **field map** (team dots with ID numbers, trails, balls). Try it without any hardware:
+`sportstrack live --demo --demo-scene football` (or *Start tracking -> Demo -> Football play* in `sportstrack gui`; the play runs once and holds its last moment). In the GUI a camera chooser above the picture shows any one camera at full size so every ID tag is readable.
+
+<p align="center"><img src="docs/images/football-ids.png" alt="One camera of the simulated play: every player has a team-coloured number tag and ground ring, tags in the scrum are stacked, the ball is tagged" width="860"></p>
+
+<p align="center"><img src="docs/images/gui-live-football.png" alt="The GUI's Live page running the football demo: one camera at full size with team-coloured ID tags, a top-down field map with all 24 players and the balls, team legend, player list" width="860"></p>
+
+### What it was tested on - and what that does and does not show
+
+**No real NFL footage was used.** A broadcast clip is one panning camera, which cannot exercise a calibrated
+multi-camera 3D pipeline; NFL footage is copyrighted; and the sandbox this was built in could not fetch it. Instead
+`sportstrack.football` simulates a play whose ground truth is exact to the centimetre: 22 players and 2 officials with
+bodies in contact (a twist in the line closes to 0.4 m, 16 pairs come within 0.8 m), a four-man pile-up, a snapped,
+thrown, caught and buried ball plus a second ball, geometric occlusion, keypoint noise / dropout / outliers / ghost
+detections, and the cameras' own trackers swapping and resetting IDs hundreds of times.
+
+```bash
+sportstrack benchmark                  # 6 cameras, normal difficulty -> out/football/report.md, ground_truth.json, tracking.jsonl
+sportstrack benchmark --video          # + football_ids.mp4 (one camera, full resolution, every ID readable) and a mosaic
+sportstrack benchmark --difficulty hard --seed 2 --min-idf1 0.99 --max-id-switches 0     # exit code 1 if violated (CI)
+```
+
+Results, 9 s play, 6 cameras, 24 people (22 players + 2 officials) and 2 balls. *Clean* = an identity followed
+>= 98 % of the time with no ID switch. Jitter is the RMS of the error after removing the motion (a stationary
+person reads 0). Every row was run on the final code; `pytest tests/test_football_regression.py` is the gate.
+
+| scene | MOTA | IDF1 | ID switches (in contact) | clean | worst coverage | jitter typ. | speed spikes | ghost frames | balls: MOTA / ID sw. / error |
+|---|---|---|---|---|---|---|---|---|---|
+| easy s0 | 100.0 % | 100.0 % | 0 (0) | 24/24 | 99.3 % | 1.5 cm | 0 | 0 | 99.6 % / 0 / 6.7 cm |
+| normal s0 | 99.9 % | 100.0 % | 0 (0) | 24/24 | 100.0 % | 2.0 cm | 0 | 6 | 99.6 % / 0 / 6.7 cm |
+| normal s1 | 99.7 % | 99.8 % | 0 (0) | 24/24 | 99.6 % | 2.1 cm | 0 | 19 | 99.4 % / 0 / 7.2 cm |
+| normal s2 | 99.9 % | 100.0 % | 0 (0) | 24/24 | 100.0 % | 2.0 cm | 0 | 7 | 99.6 % / 0 / 6.7 cm |
+| normal s3 | 100.0 % | 100.0 % | 0 (0) | 24/24 | 99.6 % | 2.0 cm | 0 | 0 | 99.6 % / 0 / 6.5 cm |
+| hard s0 | 99.4 % | 99.7 % | 0 (0) | 24/24 | 99.6 % | 2.9 cm | 4 | 38 | 99.6 % / 0 / 6.9 cm |
+| hard s1 | 99.5 % | 99.8 % | 0 (0) | 24/24 | 98.5 % | 3.1 cm | 5 | 22 | 99.4 % / 0 / 7.5 cm |
+| hard s2 | 99.7 % | 99.8 % | 1 (1) | 23/24 | 99.3 % | 3.2 cm | 6 | 19 | 99.6 % / 0 / 7.0 cm |
+
+The legacy per-frame fuser on the *same* normal / seed 0 play: MOTA 84.9 %, IDF1 73.1 %, **83 ID switches (70 while in contact) and 437 fragmentations**, only 1/24 identities clean (worst coverage 73 %), 6.7 cm typical / 16 cm worst jitter, 95 impossible jumps, 347 speed spikes, ball MOTA 90.9 % - and 1.0 fps against ~17 fps for the track-first fuser.
+
+The same play simulated at lower frame rates (7.5 / 10 / 15 / 30 fps, as a slow pipeline that drops frames would see it): people stay at MOTA >= 99.8 % with no ID switches at every rate, the ball at 97 / 98 / 99.3 / 99.6 % (a throw moves 2-3 m between frames at 7.5-10 fps; track stitching re-joins it).
+
+Fewer cameras degrade it, as they must: with **4** cameras people are still perfect (MOTA 100 %, 24/24 clean) and the
+ball 97 % (the touchline ball is seen by two cameras); with **3** the ball is mostly lost (50 %: it needs two
+cameras) and one player buried in the pile is covered 76 % of the time (people MOTA 97.8 %).
+
+**What this does not show.** It is a simulation: detector errors are Gaussian-plus-outliers, jerseys differ only by
+colour, calibration is exact, and the cameras never move. The YOLO wrappers have **not** been run against real
+weights here (no PyTorch / network), so real pose and ball detectors, lens distortion, motion blur, identical kits
+and imperfect calibration are all untested. Treat the numbers as a regression gate and an upper bound, then
+measure your own footage as below.
+
+### Checking your own footage
+
+* **Calibrated multi-camera rig** (the real equivalent of the benchmark): run `sportstrack run` / `sportstrack live
+  --rig`, then score the log against ground truth in metres (motion capture, surveyed marks, hand-annotated ground
+  positions) written with `sportstrack.evaluation.save_ground_truth`:
+  `sportstrack evaluate out/live/<session>/tracking.jsonl --gt ground_truth.json --min-idf1 0.95 --max-id-switches 0`
+* **One camera, e.g. a broadcast clip** (2D; the identities are the camera's own tracker's):
+  `sportstrack live --devices clip.mp4 --mode 2d`, then `sportstrack evaluate <log> --gt gt.txt` with a MOTChallenge
+  `gt.txt` from any labelling tool (or `sportstrack evaluate result.txt --gt gt.txt` to score another tracker's output).
+* **No labels at all**: `sportstrack evaluate tracking.jsonl` lists *suspects* - possible ID swaps (two tracks touch,
+  then each continues as the other was heading), possible fragmentation (a track ends and another begins nearby),
+  *identity churn* (IDs handed out beyond the number present at once), short-lived flicker, gaps, impossible jumps and
+  jitter - with timestamps to look up in the video. Suspects are places to look, not proof; on the legacy tracker's
+  output for the play above it reports (on a 4-second, 4-camera cut) 41 IDs handed out for 24 people, 3 possible swaps, 11 flickers, 37 tracks with gaps and 34 impossible jumps, on the track-first output none.
+
 ## Using it on real footage
 
 ```bash
@@ -88,6 +177,7 @@ picture can be recorded, and every tracked frame is written to a text file you c
 ```bash
 sportstrack devices --probe                     # which cameras does Linux see? (/dev/video*)
 sportstrack live --demo                         # virtual cameras - no hardware, no models needed
+sportstrack live --demo --demo-scene football   # 22 players + 2 officials in contact, a ball lost in a pile
 sportstrack live                                # every connected camera, 2D tracking
 sportstrack live --rig configs/live_rig.yaml    # calibrated rig -> 3D tracking (Global IDs, m/s)
 sportstrack live --record --record-raw          # also record the annotated view + raw streams
@@ -206,7 +296,7 @@ sportstrack gui --install-launcher   # adds ReplayMaster to your Linux applicati
 
 | Page | What it is for |
 |---|---|
-| **Live** | The running session's picture with the tracking on top, tracking rate, camera health (fps, resolution, reconnects), players with live speeds and the event feed. Start (demo, connected cameras or a rig file), record on / off, stop. |
+| **Live** | The running session's picture with the tracking on top, tracking rate, camera health (fps, resolution, reconnects), a top-down **field map** of every tracked player (team colours, ID numbers, trails, balls, hidden players dashed), players with live speeds and the event feed. Start (demo - walking players or a football play -, connected cameras or a rig file), record on / off, stop. |
 | **Sessions** | Everything you have recorded, with thumbnails, search and a 2D / 3D filter. |
 | **Replay** | The recorded picture beside its data: play / scrub / step, speed and joint-angle charts with a playhead, a top-down **track map**, per-player distance / top speed / average, the exact values *at this moment*, events you can jump to, and downloads (log, summary, parameters, video, CSV tables). |
 | **Cameras** | What Linux detects, a one-click check (resolution, measured fps) and still preview per device, permission hints, and rig-file validation. |
@@ -264,15 +354,18 @@ actual application menu.
 
 ```
 src/sportstrack/
-  config.py  rig.py  types.py  skeleton.py  pipeline.py  cli.py  synthetic.py
+  config.py  rig.py  types.py  skeleton.py  pipeline.py  cli.py  synthetic.py  football.py (NFL-style test play)
   ingest/       video_source, sync (flash/clap/offsets), subframe (sub-frame correction), preprocess (letterbox, SAHI tiles), multi_camera
   calibration/  camera (model, rays, projection), intrinsics (checkerboard + ChArUco), extrinsics
   detection/    base (Protocols), pose (YOLOv8-Pose), equipment (YOLOv8 / SAHI), reid (appearance), device (auto GPU)
-  fusion/       epipolar, association (Hungarian + GlobalIdManager), triangulation (weighted DLT), player_/equipment_fusion
-  filtering/    one_euro, kalman (3D const-velocity / ballistic), equipment_tracker (Kalman + Hungarian + gap bridging)
+  fusion/       epipolar, association (Hungarian + GlobalIdManager), triangulation (batched weighted DLT), player_fusion (legacy),
+                track_fusion (track-first, default), equipment_fusion
+  filtering/    one_euro, kalman (3D const-velocity / ballistic), imm (rest / manoeuvre / flight), player_kalman,
+                equipment_tracker (Kalman + Hungarian + gap bridging + carry hold)
   kinematics/   metrics (angles, velocities), interactions (possession / strike / release)
   export/       schema, json_export (streaming), csv_export
-  viz/          overlay2d (reprojection overlays), viewer3d (Rerun)
+  viz/          overlay2d (reprojection overlays, ID tags), palette (team colours), viewer3d (Rerun)
+  evaluation/   mot (CLEAR-MOT, IDF1), jitter, diagnostics (no ground truth), loaders (MOTChallenge, GT json, logs), benchmark, cli
   bench/        timing (per-stage ms, FPS), metrics (MPJPE, ID switches)
   live/         devices (V4L2 discovery), capture (threads, ring buffers, reconnect), source (multi-camera sync),
                 session (3D / 2D live pipelines), display (window, MJPEG), record (overlay + raw), rig, virtual (demo)
@@ -325,7 +418,8 @@ supported - see above; the browser stream is a local viewer with no authenticati
   `YOLO.track` / `YOLO.predict` / `sahi.get_sliced_prediction` follow those libraries' documented
   APIs but are unexecuted. Expect to fix small API mismatches on first run.
 * **No real footage:** nothing here says how accurate it is on actual athletes, lenses or
-  lighting. Synthetic noise is Gaussian; real YOLO errors are not.
+  lighting. Synthetic noise is Gaussian; real YOLO errors are not. The multi-target results above come
+  from a simulated NFL-style play with exact ground truth, not from a real game.
 * **Throughput** in the demo excludes neural-net inference. Real FPS will be dominated by two YOLO
   passes per camera per frame.
 
@@ -354,8 +448,10 @@ supported - see above; the browser stream is a local viewer with no authenticati
 1. Sub-frame correction extrapolates one step forward when the ideal instant lies after the
    sampled frame (the pipeline never looks ahead); a one-frame look-ahead buffer would make it
    pure interpolation at the cost of one frame of latency.
-2. Players seen by a single camera are dropped (cannot be triangulated); a monocular fallback
-   would keep them tracked through heavy occlusion.
+2. A player seen by one camera is tracked monocularly (ground-plane lift): fine laterally, loose in
+   depth.  Two cameras on the same line as a group of players (two end-zone cameras) cannot tell them
+   apart by epipolar geometry alone; the tracker leans on the other cameras, motion and negative
+   evidence there, and a 3-camera rig degrades noticeably (see the benchmark table).
 3. Equipment position is the detection box centre — fine for balls, approximate for rackets /
    sticks / clubs (triangulate both ends of the box long-axis for orientation).
 4. Ballistic gap-bridging assumes a Z-up world frame and free flight; a bounce inside a gap is

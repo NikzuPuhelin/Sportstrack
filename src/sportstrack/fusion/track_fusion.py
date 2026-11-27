@@ -821,12 +821,20 @@ class TrackFuser:
                 if np.allclose(new, centers):
                     break
                 centers = new
+            sizes = np.bincount(labels, minlength=k)
+            # with three or more groups the smallest one (officials) is always the last label; the
+            # others keep the label of the old group they are closest to
+            small = int(np.argmin(sizes)) if k >= 3 else None
+            rest = [j for j in range(k) if j != small]
             if self._team_centers is None:
-                order = np.argsort(-np.bincount(labels, minlength=k), kind="stable")
-            else:  # keep each team's label: match the new groups to the old ones
-                cost = np.linalg.norm(self._team_centers[:, None] - centers[None], axis=2)
+                order_rest = sorted(rest, key=lambda j: -sizes[j])
+            else:
+                cost = np.linalg.norm(
+                    self._team_centers[: len(rest), None] - centers[rest][None], axis=2
+                )
                 rows, cols = linear_sum_assignment(cost)
-                order = cols[np.argsort(rows)]
+                order_rest = [rest[c] for c in cols[np.argsort(rows)]]
+            order = order_rest + ([] if small is None else [small])
             self._team_centers, self._team_t = centers[order], t
         for tr in self.tracks.values():
             if tr.embedding is not None and tr.confirmed:
