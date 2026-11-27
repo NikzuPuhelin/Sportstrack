@@ -23,9 +23,10 @@ filter on the hip centre).  Each frame:
 from __future__ import annotations
 
 import warnings
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -36,7 +37,6 @@ from ..detection.reid import reid_distance
 from ..filtering.player_kalman import PlayerKalman
 from ..skeleton import KP, NUM_KEYPOINTS, root_position, standing_height_offsets
 from ..types import PersonDetection2D, Player3D
-from .epipolar import keypoint_ray_cost
 from .player_fusion import PlayerFuser
 from .triangulation import TriangulationResult, triangulate_points
 
@@ -66,6 +66,10 @@ class _Track:
     confirmed: bool = False
     views: int = 0  # cameras that contributed this frame
     mono: bool = False
+    mono_streak: int = 0  # consecutive frames followed by a single camera only
+    cams: set[str] = field(default_factory=set)  # cameras that contributed this frame
+    exp_cams: set[str] = field(default_factory=set)  # cameras that should clearly see it
+    window: deque = field(default_factory=deque)  # recent (views used, views expected) pairs
     team: int | None = None
 
 
@@ -106,6 +110,7 @@ class TrackFuser:
         self.lost: dict[int, _Track] = {}
         self._next_id = 1
         self._last_t: float | None = None
+        self._dup_frames: dict[tuple[int, int], int] = {}
         self.stats = defaultdict(int)  # counters for diagnostics
 
     # ------------------------------------------------------------------ public
@@ -116,22 +121,21 @@ class TrackFuser:
         self._last_t = t
         for tr in self.tracks.values():
             tr.kf.predict(dt)
-            tr.views, tr.mono = 0, False
+            tr.views, tr.mono, tr.cams = 0, False, set()
+            tr.exp_cams = set()
 
         assigned, leftover = self._associate(people_by_cam)
         updated: set[int] = set()
         for tid, views in assigned.items():
             tr = self.tracks[tid]
-            views, rejected = self._consistent(tr, views)
-            for cam, det in rejected.items():
-                leftover[cam].append(det)
-            if self._update(tr, views, t):
-                updated.add(tid)
-            else:
-                for cam, det in views.items():
+            ok, used = self._update(tr, views, t)
+            for cam, det in views.items():
+                if cam not in used:
                     leftover[cam].append(det)
+            if ok:
+                updated.add(tid)
 
-        self._seed(leftover, updated, t)
+        self._seed(leftover, updated, t, people_by_cam)
         self._maintain(updated, t, dt)
         return self._output(t)
 
@@ -145,12 +149,15 @@ class TrackFuser:
         for cam, dets in people_by_cam.items():
             dets = list(dets)
             leftover[cam] = []
-            if not dets:
-                continue
             if not tracks:
                 leftover[cam] = dets
                 continue
-            cost = self._cost(cam, tracks, dets)
+            cost, clear = self._cost(cam, tracks, dets)
+            for i, tr in enumerate(tracks):
+                if clear[i]:
+                    tr.exp_cams.add(cam)
+            if not dets:
+                continue
             rows, cols = linear_sum_assignment(cost)
             taken: set[int] = set()
             for r, c in zip(rows, cols, strict=True):
@@ -160,7 +167,10 @@ class TrackFuser:
             leftover[cam] = [d for i, d in enumerate(dets) if i not in taken]
         return assigned, leftover
 
-    def _cost(self, cam_id: str, tracks: list[_Track], dets: list[PersonDetection2D]) -> np.ndarray:
+    def _cost(
+        self, cam_id: str, tracks: list[_Track], dets: list[PersonDetection2D]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Association costs (T, N) plus, per track, whether this camera should clearly see it."""
         cfg, cam = self.cfg, self.cameras[cam_id]
         T, N = len(tracks), len(dets)
         w, h = cam.image_size
@@ -181,6 +191,9 @@ class TrackFuser:
             warnings.simplefilter("ignore", RuntimeWarning)
             height = np.nan_to_num(np.nanmax(ys, axis=1) - np.nanmin(ys, axis=1), nan=0.0)
         height = np.maximum(height, 20.0)
+        clear = self._clear_view(cam, uv, depth)
+        if not dets:
+            return np.zeros((T, 0)), clear
 
         kp = np.stack([d.keypoints for d in dets])  # (N, 17, 3)
         seen = kp[..., 2] > 0
@@ -213,50 +226,70 @@ class TrackFuser:
             for i, tr in enumerate(tracks):
                 if tr.local_ids.get(cam_id) == d.local_track_id:
                     bonus[i, j] = cfg.track_local_id_bonus * (0.25 if crowded[j] else 1.0)
-        total = geo + cfg.track_appearance_weight * app - bonus
-        return np.where(geo <= cfg.track_gate_bodies, total, _BIG)
+        # a track followed by one camera only is the likelier ghost: let a multi-view track win ties
+        penalty = np.array(
+            [cfg.track_mono_penalty * min(1.0, tr.mono_streak / 10.0) for tr in tracks]
+        )
+        total = geo + cfg.track_appearance_weight * app - bonus + penalty[:, None]
+        return np.where(geo <= cfg.track_gate_bodies, total, _BIG), clear
 
-    def _consistent(
-        self, tr: _Track, views: dict[str, PersonDetection2D]
-    ) -> tuple[dict[str, PersonDetection2D], dict[str, PersonDetection2D]]:
-        """Keep the largest set of views whose keypoint rays agree with each other."""
-        if len(views) < 2:
-            return views, {}
-        thr = self.cfg.epipolar_max_dist_m
-        order = sorted(
-            views, key=lambda c: -float(np.sum(views[c].keypoints[:, 2] > 0))
-        )  # most keypoints first
-        kept = [order[0]]
-        for cam in order[1:]:
-            ok = True
-            for other in kept:
-                c = keypoint_ray_cost(
-                    self.cameras[cam],
-                    views[cam].keypoints,
-                    self.cameras[other],
-                    views[other].keypoints,
-                    conf_min=0.0,
-                    min_common=3,
-                )
-                if np.isfinite(c) and c > thr:
-                    ok = False
-                    break
-            if ok:
-                kept.append(cam)
-        rejected = {c: views[c] for c in views if c not in kept}
-        if rejected:
-            self.stats["views_rejected"] += len(rejected)
-        return {c: views[c] for c in kept}, rejected
+    @staticmethod
+    def _clear_view(cam: CameraModel, uv: np.ndarray, depth: np.ndarray) -> np.ndarray:
+        """Per track (uv/depth are (T, 17, ...)): is it well inside the image and unobstructed?
+
+        Obstructed = most of its projected skeleton box is covered by that of a nearer track.
+        """
+        w, h = cam.image_size
+        inside = (
+            (depth > 0.5)
+            & (uv[..., 0] >= 0)
+            & (uv[..., 0] < w)
+            & (uv[..., 1] >= 0)
+            & (uv[..., 1] < h)
+        )
+        mostly_in = inside.sum(axis=1) >= 10
+        xs, ys = np.where(inside, uv[..., 0], np.nan), np.where(inside, uv[..., 1], np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            x1, x2 = np.nan_to_num(np.nanmin(xs, axis=1)), np.nan_to_num(np.nanmax(xs, axis=1))
+            y1, y2 = np.nan_to_num(np.nanmin(ys, axis=1)), np.nan_to_num(np.nanmax(ys, axis=1))
+        area = np.maximum((x2 - x1) * (y2 - y1), 1.0)
+        iw = np.clip(np.minimum(x2[:, None], x2[None]) - np.maximum(x1[:, None], x1[None]), 0, None)
+        ih = np.clip(np.minimum(y2[:, None], y2[None]) - np.maximum(y1[:, None], y1[None]), 0, None)
+        cover = iw * ih / area[:, None]  # share of i's box hidden behind j's box
+        root_depth = depth[:, [KP["left_hip"], KP["right_hip"]]].mean(axis=1)
+        nearer = root_depth[None, :] < root_depth[:, None] - 0.5
+        return mostly_in & ~((cover > 0.4) & nearer).any(axis=1)
 
     # ------------------------------------------------------------------ updating
-    def _update(self, tr: _Track, views: dict[str, PersonDetection2D], t: float) -> bool:
+    def _shed_foreign(self, views, tri, conf, root):
+        """Drop cameras whose keypoints do not fit the fused pose (they saw somebody else)."""
+        views = dict(views)
+        while len(views) >= 2:
+            res = self._view_residuals(views, tri)
+            worst = max(res, key=lambda c: res[c])
+            if res[worst] <= self.cfg.track_view_outlier * self._seed_limit_px(views):
+                break
+            del views[worst]
+            self.stats["views_shed"] += 1
+            rebuilt = self._triangulate(views) if len(views) >= 2 else None
+            if rebuilt is None:
+                break
+            tri, conf, root = rebuilt
+        return views, tri, conf, root
+
+    def _update(
+        self, tr: _Track, views: dict[str, PersonDetection2D], t: float
+    ) -> tuple[bool, dict[str, PersonDetection2D]]:
+        """Fold this frame's detections into ``tr``; returns (updated, the views actually used)."""
         cfg = self.cfg
         pred = tr.kf.position
+        views = dict(views)
         if len(views) >= 2:
             tri_res = self._triangulate(views)
             if tri_res is not None:
-                tri, conf, root = tri_res
-                if self._plausible(tr, root, t):
+                views, tri, conf, root = self._shed_foreign(views, *tri_res)
+                if len(views) >= 2 and self._plausible(tr, root, t):
                     err = (
                         float(np.nanmean(tri.reproj_px))
                         if np.isfinite(tri.reproj_px).any()
@@ -271,29 +304,40 @@ class TrackFuser:
                     tr.pose, tr.conf = tri.xyz, conf
                     tr.reproj, tr.n_views_kp = tri.reproj_px, tri.n_views
                     self._touch(tr, views, t, mono=False)
-                    return True
-        if not tr.confirmed:
-            return False  # a tentative track only grows on multi-camera evidence
+                    return True, views
+        if not tr.confirmed or not views:
+            return False, {}  # a tentative track only grows on multi-camera evidence
         # single view (or a triangulation that failed / was implausible): ground-plane update
         cam, det = max(views.items(), key=lambda kv: float(np.sum(kv[1].keypoints[:, 2] > 0)))
         lifted = self._lift(self.cameras[cam], det, tr)
         if lifted is None:
-            return False
+            return False, {}
         root_xy, pose = lifted
         meas = np.array([root_xy[0], root_xy[1], pred[2]])
-        if not self._plausible(tr, meas, t, mono=True):
-            return False
-        depth = float(np.linalg.norm(self.cameras[cam].center - meas))
-        sig = cfg.track_mono_noise_m * (0.7 + depth / 60.0)
-        self._fuse_root(tr, meas, np.array([sig, sig, 10.0]))
+        cam_model = self.cameras[cam]
+        ray = meas[:2] - cam_model.center[:2]
+        ground = float(np.hypot(ray[0], ray[1]))
+        w = ray / ground if ground > 1e-6 else np.array([1.0, 0.0])  # along the line of sight
+        u = np.array([-w[1], w[0]])  # across it
+        if not self._plausible(tr, meas, t, axes=(u, w)):
+            return False, {}
+        dist = float(np.linalg.norm(cam_model.center - meas))
+        sig_lat = max(0.06, cfg.track_mono_px * dist / float(cam_model.K[0, 0]))
+        sig_dep = cfg.track_mono_noise_m * (0.7 + ground / 60.0)
+        R = np.zeros((3, 3))
+        R[:2, :2] = sig_lat**2 * np.outer(u, u) + sig_dep**2 * np.outer(w, w)
+        R[2, 2] = 100.0  # height is not measured
+        self._fuse_root(tr, meas, R, resync=False)
         tr.pose = pose
         tr.conf = np.where(det.keypoints[:, 2] > 0, det.keypoints[:, 2], 0.0)
         tr.reproj = np.full(NUM_KEYPOINTS, np.nan)
         tr.n_views_kp = np.where(np.isfinite(pose).all(axis=1), 1, 0)
         self._touch(tr, {cam: det}, t, mono=True)
-        return True
+        return True, {cam: det}
 
-    def _fuse_root(self, tr: _Track, meas: np.ndarray, sigma: np.ndarray | float) -> None:
+    def _fuse_root(
+        self, tr: _Track, meas: np.ndarray, sigma: np.ndarray | float, resync: bool = True
+    ) -> None:
         """Kalman update - or a restart when the prediction was plainly wrong.
 
         A jump of more than ``track_resync_m`` (+3 sigma) in one step is not a manoeuvre, it is the
@@ -302,7 +346,7 @@ class TrackFuser:
         """
         cfg = self.cfg
         innov = float(np.linalg.norm(meas[:2] - tr.kf.position[:2]))
-        if innov > cfg.track_resync_m + 3.0 * tr.kf.position_std:
+        if resync and innov > cfg.track_resync_m + 3.0 * tr.kf.position_std:
             keep = 0.5 if tr.hits >= 10 else 0.0
             tr.kf.reset(meas, tr.kf.velocity * keep)
             self.stats["resync"] += 1
@@ -310,16 +354,28 @@ class TrackFuser:
         tr.kf.update(meas, sigma)
         tr.kf.limit_speed(cfg.track_max_speed_mps)
 
-    def _plausible(self, tr: _Track, root: np.ndarray, t: float, mono: bool = False) -> bool:
-        """Reject a measurement that would need a superhuman move (a mis-association)."""
+    def _plausible(
+        self,
+        tr: _Track,
+        root: np.ndarray,
+        t: float,
+        axes: tuple[np.ndarray, np.ndarray] | None = None,
+    ) -> bool:
+        """Reject a measurement that would need a superhuman move (a mis-association).
+
+        With ``axes = (across, along)`` the measurement is a one-camera sighting: it is judged
+        across the line of sight, and only loosely along it.
+        """
         gap = max(t - tr.last_obs_t, 1e-3)
         allowed = (
-            0.9
-            + self.cfg.track_max_speed_mps * min(gap, 1.0) * 0.5
-            + 3.0 * tr.kf.position_std
-            + (0.6 if mono else 0.0)
+            0.9 + self.cfg.track_max_speed_mps * min(gap, 1.0) * 0.5 + 3.0 * tr.kf.position_std
         )
-        ok = float(np.linalg.norm(root[:2] - tr.kf.position[:2])) <= allowed
+        delta = root[:2] - tr.kf.position[:2]
+        if axes is None:
+            ok = float(np.linalg.norm(delta)) <= allowed
+        else:
+            u, w = axes
+            ok = abs(float(delta @ u)) <= allowed and abs(float(delta @ w)) <= allowed + 2.0
         if not ok:
             self.stats["implausible"] += 1
         return ok
@@ -350,7 +406,8 @@ class TrackFuser:
         tr.hits += 1
         tr.misses = 0
         tr.last_obs_t = t
-        tr.views, tr.mono = len(views), mono
+        tr.views, tr.mono, tr.cams = len(views), mono, set(views)
+        tr.mono_streak = tr.mono_streak + 1 if mono else 0
         embs = [d.embedding for d in views.values() if d.embedding is not None]
         if embs:
             mean = _unit(np.mean(embs, axis=0))
@@ -419,11 +476,15 @@ class TrackFuser:
         shed = False
         while len(cluster) >= self.cfg.min_views:
             err = float(np.nanmean(tri.reproj_px)) if np.isfinite(tri.reproj_px).any() else 0.0
-            if err <= self._seed_limit_px(cluster):
+            limit = self._seed_limit_px(cluster)
+            res = self._view_residuals(cluster, tri)
+            worst = max(res, key=lambda c: res[c])
+            # the triangulation silently discards views it cannot fit, which would leave a clean
+            # mean error: every member has to agree with the fused pose
+            if err <= limit and res[worst] <= self.cfg.track_view_outlier * limit:
                 self.stats["clusters_purified"] += int(shed)
                 return cluster, tri, mean_conf, root
-            res = self._view_residuals(cluster, tri)
-            del cluster[max(res, key=lambda c: res[c])]
+            del cluster[worst]
             shed = True
             rebuilt = self._triangulate(cluster) if len(cluster) >= self.cfg.min_views else None
             if rebuilt is None:
@@ -432,8 +493,90 @@ class TrackFuser:
         self.stats["seeds_rejected"] += 1
         return None
 
+    def _contradicted(
+        self,
+        cluster: Mapping[str, PersonDetection2D],
+        tri: TriangulationResult,
+        people_by_cam: Mapping[str, Sequence[PersonDetection2D]],
+    ) -> bool:
+        """Do cameras outside the cluster, which should plainly see this person, see nobody there?
+
+        A real player is visible - or visibly hidden behind somebody - from most cameras; a phantom
+        built from a few cameras that happen to agree is not.
+        """
+        ok = np.isfinite(tri.xyz).all(axis=1)
+        pose = np.where(ok[:, None], tri.xyz, 0.0)
+        gate = self.cfg.track_gate_bodies
+        clear_empty = 0
+        for cam_id, cam in self.cameras.items():
+            if cam_id in cluster:
+                continue
+            w, h = cam.image_size
+            uv, depth = cam.project(pose), cam.depth(pose)
+            inside = (
+                ok
+                & (depth > 0.5)
+                & (uv[:, 0] >= 0)
+                & (uv[:, 0] < w)
+                & (uv[:, 1] >= 0)
+                & (uv[:, 1] < h)
+            )
+            if int(inside.sum()) < 10:
+                continue  # mostly out of this camera's view
+            box = np.array(
+                [uv[inside, 0].min(), uv[inside, 1].min(), uv[inside, 0].max(), uv[inside, 1].max()]
+            )
+            height = max(float(box[3] - box[1]), 20.0)
+            seen_here = False
+            hidden = False
+            for d in people_by_cam.get(cam_id, ()):
+                kp = d.keypoints
+                both = inside & (kp[:, 2] > 0)
+                if int(both.sum()) >= 3:
+                    mismatch = float(np.median(np.linalg.norm(uv[both] - kp[both, :2], axis=1)))
+                    if mismatch / height <= gate:
+                        seen_here = True
+                        break
+                bx = d.bbox_xyxy
+                iw = max(0.0, min(box[2], bx[2]) - max(box[0], bx[0]))
+                ih = max(0.0, min(box[3], bx[3]) - max(box[1], bx[1]))
+                area = max((box[2] - box[0]) * (box[3] - box[1]), 1.0)
+                if iw * ih / area > 0.4 and bx[3] > box[3] - 2.0:  # a nearer person covers it
+                    hidden = True
+            if not seen_here and not hidden:
+                clear_empty += 1
+        return clear_empty >= 2
+
+    def _merge_split(self, built: list[tuple]) -> list[tuple]:
+        """Join clusters that are one person seen by two disjoint sets of cameras."""
+        out = list(built)
+        merged = True
+        while merged and len(out) > 1:
+            merged = False
+            for i, j in combinations(range(len(out)), 2):
+                (ci, _, _, ri), (cj, _, _, rj) = out[i], out[j]
+                if set(ci) & set(cj) or np.linalg.norm(ri[:2] - rj[:2]) > self.cfg.track_dup_dist_m:
+                    continue
+                union = {**ci, **cj}
+                rebuilt = self._triangulate(union)
+                if rebuilt is None:
+                    continue
+                tri, conf, root = rebuilt
+                err = float(np.nanmean(tri.reproj_px)) if np.isfinite(tri.reproj_px).any() else 0.0
+                if err <= self._seed_limit_px(union):
+                    out[i] = (union, tri, conf, root)
+                    del out[j]
+                    self.stats["seeds_merged"] += 1
+                    merged = True
+                    break
+        return out
+
     def _seed(
-        self, leftover: dict[str, list[PersonDetection2D]], updated: set[int], t: float
+        self,
+        leftover: dict[str, list[PersonDetection2D]],
+        updated: set[int],
+        t: float,
+        people_by_cam: Mapping[str, Sequence[PersonDetection2D]],
     ) -> None:
         cfg = self.cfg
         pool = {c: list(v) for c, v in leftover.items() if v}
@@ -446,12 +589,16 @@ class TrackFuser:
                 if root is None or not np.isfinite(root).all():
                     continue
                 pure = self._purify(cluster, tri, mean_conf, root)
+                if pure is not None and self._contradicted(pure[0], pure[1], people_by_cam):
+                    self.stats["seeds_contradicted"] += 1
+                    pure = None
                 if pure is not None:
                     built.append(pure)
                     taken.update(id(d) for d in pure[0].values())
             if not taken:
                 break
             pool = {c: [d for d in v if id(d) not in taken] for c, v in pool.items()}
+        built = self._merge_split(built)
         if not built:
             return
         cands = [tr for tr in self.tracks.values() if tr.id not in updated] + list(
@@ -529,13 +676,20 @@ class TrackFuser:
             if not tr.confirmed:
                 del self.tracks[tid]  # a tentative track must keep proving itself
                 continue
-            if t - tr.last_obs_t > cfg.track_max_coast_s:
+            limit = (
+                cfg.track_max_coast_s
+                if tr.hits >= cfg.track_mature_hits
+                else cfg.track_young_coast_s
+            )
+            if t - tr.last_obs_t > limit:
                 self.lost[tid] = tr
                 del self.tracks[tid]
                 self.stats["lost"] += 1
         for tid in list(self.lost):
             if t - self.lost[tid].last_obs_t > cfg.track_reid_max_age_s:
                 del self.lost[tid]
+        self._retire_phantoms(updated)
+        self._merge_duplicates()
         # two tracks on one person: keep the one that is actually being observed
         live = [tr for tr in self.tracks.values() if tr.confirmed]
         for i in range(len(live)):
@@ -551,6 +705,52 @@ class TrackFuser:
                     self.lost[drop.id] = drop
                     del self.tracks[drop.id]
                     self.stats["duplicates_removed"] += 1
+
+    def _retire_phantoms(self, updated: set[int]) -> None:
+        """Retire tracks that cameras with a clear view keep failing to see."""
+        cfg = self.cfg
+        for tid in list(self.tracks):
+            tr = self.tracks[tid]
+            if not tr.confirmed:
+                continue
+            tr.window.append((len(tr.cams & tr.exp_cams), len(tr.exp_cams)))
+            while len(tr.window) > cfg.track_support_frames:
+                tr.window.popleft()
+            expected = sum(e for _, e in tr.window)
+            if len(tr.window) < cfg.track_support_frames or expected < 2 * len(tr.window):
+                continue  # not enough clear views to judge
+            if sum(o for o, _ in tr.window) / expected < cfg.track_min_support:
+                self.lost[tid] = tr
+                del self.tracks[tid]
+                updated.discard(tid)
+                self.stats["phantoms_retired"] += 1
+
+    def _merge_duplicates(self) -> None:
+        """One person, two tracks: they sit on top of each other and never both see the same camera.
+
+        (Two real players in a tackle are close too, but each of them has their *own* detection in
+        every camera that sees them, so they do share cameras.)
+        """
+        cfg = self.cfg
+        live = [tr for tr in self.tracks.values() if tr.confirmed and tr.cams]
+        now: set[tuple[int, int]] = set()
+        for a, b in combinations(live, 2):
+            close = np.linalg.norm(a.kf.position[:2] - b.kf.position[:2]) < cfg.track_dup_dist_m
+            if close and not (a.cams & b.cams):
+                key = (min(a.id, b.id), max(a.id, b.id))
+                now.add(key)
+                self._dup_frames[key] = self._dup_frames.get(key, 0) + 1
+        self._dup_frames = {k: v for k, v in self._dup_frames.items() if k in now}
+        for (i, j), n in list(self._dup_frames.items()):
+            if n < cfg.track_dup_frames or i not in self.tracks or j not in self.tracks:
+                continue
+            a, b = self.tracks[i], self.tracks[j]
+            keep, drop = (a, b) if (a.hits, -a.id) >= (b.hits, -b.id) else (b, a)
+            for cam, lid in drop.local_ids.items():
+                keep.local_ids.setdefault(cam, lid)
+            del self.tracks[drop.id]
+            del self._dup_frames[(i, j)]
+            self.stats["duplicates_merged"] += 1
 
     def _output(self, t: float) -> list[Player3D]:
         out: list[Player3D] = []

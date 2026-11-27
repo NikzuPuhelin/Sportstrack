@@ -92,7 +92,16 @@ class FusionConfig:
     track_local_id_bonus: float = 0.12  # cost reduction when the camera's own tracker agrees
     track_accel_noise_mps2: float = 5.0  # horizontal manoeuvre noise of a player
     track_meas_noise_m: float = 0.07  # triangulated root accuracy
-    track_mono_noise_m: float = 0.4  # ground-plane position from a single camera
+    # A single camera pins a player well across its line of sight (``track_mono_px`` pixels) and
+    # poorly along it - the unknown body height decides - so a one-camera sighting is trusted
+    # laterally and only loosely in depth (``track_mono_noise_m`` metres).
+    track_mono_noise_m: float = 0.8
+    track_mono_px: float = 4.0
+    track_mono_penalty: float = 0.15  # cost added to a track that is only followed by one camera
+    track_dup_dist_m: float = (
+        0.3  # two tracks this close, never in one camera's view, are one person
+    )
+    track_dup_frames: int = 4
     track_confirm_hits: int = 2
     track_max_coast_s: float = 3.0  # keep predicting an unseen player this long
     track_reid_max_age_s: float = 12.0  # ... then remember it this long for re-identification
@@ -104,6 +113,14 @@ class FusionConfig:
     # A new track is only accepted if its cameras agree: mean reprojection error of the seed cluster
     # must stay below max(track_seed_min_px, track_seed_reproj_frac * person height in pixels).
     track_seed_min_px: float = 3.0
+    # Negative evidence: a player that cameras with a clear, unobstructed view keep not seeing is a
+    # phantom (typically two collinear cameras agreeing on a point nobody is standing on).
+    track_min_support: float = 0.3  # share of expected camera views that must find a track ...
+    track_support_frames: int = 20  # ... measured over this many frames, else it is retired
+    track_mature_hits: int = 10  # a track needs this many updates before it may coast for long
+    track_young_coast_s: float = 0.15  # ... until then it survives this long without a sighting
+    track_view_outlier: float = 2.5  # a camera whose keypoints miss the fused pose by this many
+    # times the limit above is looking at somebody else and is dropped
     track_seed_reproj_frac: float = 0.02
 
 

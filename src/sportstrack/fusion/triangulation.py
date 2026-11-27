@@ -86,10 +86,8 @@ def triangulate_points(
         proj = cam_pts[:, :2] / cam_pts[:, 2:3]
         return X, np.linalg.norm(proj - norm[views, j], axis=1) * focal[views]
 
-    for j in range(N):
-        views = np.flatnonzero(valid[:, j])
-        if len(views) < floor:
-            continue
+    def refine(j: int, views: np.ndarray):
+        """Per-point path with leave-one-out outlier rejection; returns (X, views, errors) or None."""
         sol = solve(j, views)
         # Leave-one-out outlier rejection.  The algebraic DLT spreads one bad view's error over
         # all views, so the worst-reprojected view is not necessarily the bad one; instead try
@@ -112,8 +110,40 @@ def triangulate_points(
             if best_max > 0.8 * sol[1].max():  # no view is clearly to blame: keep them all
                 break
             views, sol = best_views, best_sol
-        if sol is not None:
-            xyz[j], n_used[j], err[j] = sol[0], len(views), float(sol[1].mean())
+        return None if sol is None else (sol[0], views, sol[1])
+
+    # Fast path: one batched DLT for every point with all of its views.  Only points whose fit
+    # is poor (and could therefore hide an outlier view) go through the per-point refinement.
+    n_valid = valid.sum(axis=0)
+    todo = np.flatnonzero(n_valid >= floor)
+    if len(todo):
+        w = np.where(valid, conf, 0.0) * focal[:, None]  # (V, N); 0 drops a view from the solve
+        x, y = norm[..., 0], norm[..., 1]
+        row_x = w[..., None] * (x[..., None] * Rt[:, None, 2, :] - Rt[:, None, 0, :])  # (V, N, 4)
+        row_y = w[..., None] * (y[..., None] * Rt[:, None, 2, :] - Rt[:, None, 1, :])
+        A = np.concatenate([row_x, row_y], axis=0).transpose(1, 0, 2)[todo]  # (n, 2V, 4)
+        X4 = np.linalg.svd(A, full_matrices=False)[2][:, -1, :]  # (n, 4)
+        good = np.abs(X4[:, 3]) >= 1e-12
+        X = np.full((len(todo), 3), np.nan)
+        X[good] = X4[good, :3] / X4[good, 3:4]
+        cam_pts = np.einsum("vij,nj->vni", Rt[:, :, :3], np.nan_to_num(X)) + Rt[:, None, :, 3]
+        v_ok = valid[:, todo]
+        behind = ((cam_pts[..., 2] <= 0) & v_ok).any(axis=0)
+        proj = cam_pts[..., :2] / np.where(cam_pts[..., 2:3] == 0, 1.0, cam_pts[..., 2:3])
+        e = np.linalg.norm(proj - norm[:, todo], axis=2) * focal[:, None]  # (V, n)
+        e = np.where(v_ok, e, 0.0)
+        max_e = e.max(axis=0)
+        nv = n_valid[todo]
+        accept = good & ~behind
+        suspect = accept & (nv > floor) & (max_e > outlier_px if outlier_px is not None else False)
+        for k in np.flatnonzero(accept & ~suspect):
+            j = todo[k]
+            xyz[j], n_used[j], err[j] = X[k], nv[k], float(e[:, k].sum() / nv[k])
+        for k in np.flatnonzero(suspect):
+            j = todo[k]
+            res = refine(j, np.flatnonzero(valid[:, j]))
+            if res is not None:
+                xyz[j], n_used[j], err[j] = res[0], len(res[1]), float(res[2].mean())
     return TriangulationResult(xyz, n_used, err)
 
 

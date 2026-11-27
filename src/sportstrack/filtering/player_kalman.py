@@ -46,9 +46,13 @@ class PlayerKalman:
         self.P = F @ self.P @ F.T + Q
 
     def update(self, z: np.ndarray, sigma: np.ndarray | float) -> None:
-        """Fuse a position measurement ``z`` with per-axis standard deviations ``sigma`` (m)."""
-        sig = np.broadcast_to(np.asarray(sigma, float), (3,))
-        R = np.diag(sig**2)
+        """Fuse a position measurement ``z``.
+
+        ``sigma`` is either per-axis standard deviations (m) or a full (3, 3) covariance, for a
+        measurement that is accurate in some directions and vague in others.
+        """
+        s = np.asarray(sigma, float)
+        R = s if s.shape == (3, 3) else np.diag(np.broadcast_to(s, (3,)) ** 2)
         H = np.hstack([np.eye(3), np.zeros((3, 3))])
         S = H @ self.P @ H.T + R
         K = self.P @ H.T @ np.linalg.inv(S)

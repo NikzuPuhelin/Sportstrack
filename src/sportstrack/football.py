@@ -976,6 +976,7 @@ class FootballPoseTracker:
                     self.swaps += 1
         for aid, det in dets.items():
             det.local_track_id = self._local[aid]
+            det.gt_actor = aid  # exact identity, for diagnostics only - no tracker may read it
         out = list(dets.values())
 
         if rng.random() < d.ghost_prob:  # a spurious person-like detection at a random place
