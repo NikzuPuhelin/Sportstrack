@@ -95,7 +95,9 @@ class SubFrameCorrector:
             interp = interpolate_pose2d(prev.value, det.keypoints, alpha)
             kp = det.keypoints.copy()
             kp[both, :2] = interp[both, :2]  # confidence stays that of the sampled frame
-            shift = (kp[both, :2] - det.keypoints[both, :2]).mean(axis=0) if both.any() else 0.0
+            shift = (
+                (kp[both, :2] - det.keypoints[both, :2]).mean(axis=0) if both.any() else np.zeros(2)
+            )
             out.append(
                 dataclasses.replace(det, keypoints=kp, bbox_xyxy=det.bbox_xyxy + np.tile(shift, 2))
             )

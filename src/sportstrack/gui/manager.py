@@ -18,6 +18,7 @@ from typing import Any
 
 from ..live import FramePublisher, LiveOptions, LiveSession, LiveStartError
 from ..types import FrameResult, FrameResult2D
+from ..viz.palette import team_rgb, to_hex
 from .library import hex_color
 from .prefs import PrefsStore, StartDefaults, validate_start
 
@@ -84,21 +85,17 @@ class SessionManager:
             self._frames += 1
             self._elapsed = float(result.timestamp)
             if isinstance(result, FrameResult):
-                self._players = [
-                    {
-                        "id": p.global_id,
-                        "color": hex_color(p.global_id),
-                        "speed_mps": _num(p.root_speed_mps),
-                        "views": int(p.n_views.max()) if len(p.n_views) else 0,
-                    }
-                    for p in result.players
-                ]
+                self._players = [_player_status(p) for p in result.players]
                 self._objects = [
                     {
                         "id": e.track_id,
                         "label": e.label,
                         "speed_mps": _num(e.speed_mps),
                         "observed": bool(e.observed),
+                        "x": _num(e.position[0]),
+                        "y": _num(e.position[1]),
+                        "z": _num(e.position[2]),
+                        "held_by": e.held_by,
                     }
                     for e in result.equipment
                 ]
@@ -144,6 +141,7 @@ class SessionManager:
             demo=start.source == "demo",
             demo_cameras=start.demo_cameras,
             demo_players=start.demo_players,
+            demo_scene=start.demo_scene,
             mode=start.mode,
             equipment=start.equipment,
             install_signal_handlers=False,
@@ -257,3 +255,21 @@ class SessionManager:
 
 def _num(v: float) -> float | None:
     return None if v != v or v in (float("inf"), float("-inf")) else round(float(v), 3)
+
+
+def _player_status(p) -> dict[str, Any]:
+    """One tracked player as the browser needs it: identity, colours, where, how fast."""
+    root, vel = p.root, p.root_velocity_mps
+    return {
+        "id": p.global_id,
+        "color": hex_color(p.global_id),
+        "team": p.team,
+        "team_color": to_hex(team_rgb(p.team, p.global_id)),
+        "predicted": bool(p.predicted),
+        "speed_mps": _num(p.root_speed_mps),
+        "views": int(p.n_views.max()) if len(p.n_views) else 0,
+        "x": None if root is None else _num(root[0]),
+        "y": None if root is None else _num(root[1]),
+        "vx": None if vel is None else _num(vel[0]),
+        "vy": None if vel is None else _num(vel[1]),
+    }

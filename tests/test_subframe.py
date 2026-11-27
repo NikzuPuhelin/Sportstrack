@@ -91,3 +91,17 @@ def test_equipment_unique_label_interpolated_ambiguous_skipped():
 def test_invalid_alpha():
     with pytest.raises(ValueError):
         SubFrameCorrector(max_alpha=0.5)
+
+
+def test_detection_sharing_no_confident_keypoint_with_its_history_does_not_crash():
+    """After a local-ID reuse or a heavy occlusion the previous sample can have nothing in common
+    with the current one: the box is then left where it is."""
+    c = SubFrameCorrector()
+    old = _person(10.0)
+    old.keypoints[:, 2] = 0.9
+    old.keypoints[:8, 2] = 0.0  # only the lower body was seen ...
+    c.correct_people(_frame(10, 0.0), [old])
+    new = _person(20.0)
+    new.keypoints[8:, 2] = 0.0  # ... and now only the upper body
+    (out,) = c.correct_people(_frame(11, -0.5), [new])
+    assert np.allclose(out.bbox_xyxy, new.bbox_xyxy)

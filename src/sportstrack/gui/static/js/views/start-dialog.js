@@ -11,6 +11,14 @@ const SOURCES = [
   ["devices", "Cameras"],
   ["rig", "Rig file"],
 ];
+const SCENES = [
+  ["walk", "Walking players"],
+  ["football", "Football play"],
+];
+const SCENE_HINT = {
+  walk: "Two players walking back and forth with a bouncing ball.",
+  football: "An NFL-style play: 22 players and 2 officials in contact, a ball that is snapped, thrown and lost in a pile.",
+};
 const MODES = [
   ["auto", "Auto"],
   ["3d", "3D"],
@@ -75,10 +83,16 @@ export async function openStartDialog(ctx, preset = {}) {
   const drawPanel = () => {
     drawWarning();
     if (st.source === "demo") {
-      render(panel, 
-        h("div", { class: "row-between" }, h("div", {}, h("div", { class: "label" }, "Virtual cameras"), h("div", { class: "hint" }, "Calibrated cameras around a synthetic pitch.")),
-          stepper(st.demo_cameras, 2, 8, (v) => (st.demo_cameras = v), "cameras")),
-        h("div", { class: "row-between" }, h("div", {}, h("div", { class: "label" }, "Players"), h("div", { class: "hint" }, "Walking back and forth, with a bouncing ball.")),
+      const football = st.demo_scene === "football";
+      render(panel,
+        h("div", { class: "field" }, h("div", { class: "label" }, "Scene"),
+          segmented(SCENES, () => st.demo_scene, (v) => {
+            if (v !== st.demo_scene) st.demo_cameras = v === "football" ? 6 : 4;
+            st.demo_scene = v; drawPanel();
+          }, "Scene"), h("div", { class: "hint" }, SCENE_HINT[st.demo_scene])),
+        h("div", { class: "row-between" }, h("div", {}, h("div", { class: "label" }, "Virtual cameras"), h("div", { class: "hint" }, football ? "Six give the ball a clear view from every side." : "Calibrated cameras around a synthetic pitch.")),
+          stepper(st.demo_cameras, football ? 3 : 2, 8, (v) => (st.demo_cameras = v), "cameras")),
+        football ? null : h("div", { class: "row-between" }, h("div", {}, h("div", { class: "label" }, "Players"), h("div", { class: "hint" }, "Walking back and forth, with a bouncing ball.")),
           stepper(st.demo_players, 1, 6, (v) => (st.demo_players = v), "players")));
     } else if (st.source === "devices") {
       const rows = devices.map((d) => h("label", { class: "check" },

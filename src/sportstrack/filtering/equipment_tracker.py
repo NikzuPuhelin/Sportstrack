@@ -137,9 +137,13 @@ class EquipmentTracker3D:
                 self._follow_holder(tr, by_id)
 
         def gate(tr: _Track) -> float:
+            age = t - tr.last_seen_t
             if tr.holder is None:
-                return cfg.tracker_gate_m
-            return min(cfg.carry_gate_m, cfg.tracker_gate_m + 0.5 * (t - tr.last_seen_t))
+                # a fast item that has not been seen for a while (frames were dropped, the
+                # pipeline is slower than the cameras) may be a long way from where it was
+                slack = 0.3 * float(np.linalg.norm(tr.kf.velocity)) * max(0.0, age - 1.0 / 30.0)
+                return cfg.tracker_gate_m + min(slack, 4.0)
+            return min(cfg.carry_gate_m, cfg.tracker_gate_m + 0.5 * age)
 
         matched_tracks: set[int] = set()
         matched_obs: set[int] = set()

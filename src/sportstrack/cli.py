@@ -220,8 +220,9 @@ def _cmd_live(args: argparse.Namespace) -> int:
         rig=args.rig,
         devices=args.devices or [],
         demo=args.demo,
-        demo_cameras=args.demo_cameras,
+        demo_cameras=args.demo_cameras or (6 if args.demo_scene == "football" else 4),
         demo_players=args.demo_players,
+        demo_scene=args.demo_scene,
         mode=args.mode,
         duration_s=args.duration,
         max_frames=args.max_frames,
@@ -453,8 +454,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="virtual cameras + synthetic scene (no hardware or models)",
     )
-    lv.add_argument("--demo-cameras", type=int, default=4)
-    lv.add_argument("--demo-players", type=int, default=2)
+    lv.add_argument(
+        "--demo-scene",
+        choices=["walk", "football"],
+        default="walk",
+        help="demo content: walking players with a bouncing ball, or an NFL-style play "
+        "(22 players + 2 officials in contact, a thrown ball lost in a pile)",
+    )
+    lv.add_argument(
+        "--demo-cameras", type=int, default=None, help="virtual cameras (default 4, football 6)"
+    )
+    lv.add_argument("--demo-players", type=int, default=2, help="players in the walking demo")
     lv.add_argument("--mode", choices=["auto", "3d", "2d"], default="auto")
     lv.add_argument("--config", help="pipeline YAML (see `init-config`)")
     lv.add_argument(

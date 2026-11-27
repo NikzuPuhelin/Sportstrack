@@ -106,6 +106,13 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.click(".rail-link[data-nav=live]");
     await page.getByRole("button", { name: "Start tracking" }).first().click();
     await page.waitForSelector("dialog .dialog");
+    // the demo comes in two scenes; the football play wants more cameras and has no player count
+    await page.click("dialog button:has-text('Football play')");
+    assert.equal(await page.locator("dialog .stepper output").first().innerText(), "6");
+    assert.match(await page.locator("dialog").innerText(), /22 players and 2 officials/);
+    assert.equal(await page.locator("dialog .stepper").count(), 1);
+    await page.click("dialog button:has-text('Walking players')");
+    assert.equal(await page.locator("dialog .stepper output").first().innerText(), "4");
     await page.click("button[aria-label='Fewer cameras']"); await page.click("button[aria-label='Fewer cameras']");
     await page.click("button[aria-label='Fewer players']");
     assert.equal(await page.locator("dialog .stepper output").first().innerText(), "2");
@@ -116,6 +123,16 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.waitForFunction(() => /Live · 3D/.test(document.querySelector(".pill").innerText), null, { timeout: 20000 });
     await page.waitForFunction(() => document.querySelectorAll(".cam-row").length === 2);
     await page.waitForFunction(() => document.querySelectorAll(".player-row").length === 1, null, { timeout: 20000 });
+    // the field map: a card with a canvas that actually draws the players, and a legend
+    await page.waitForSelector(".fieldmap canvas", { timeout: 20000 });
+    await page.waitForFunction(() => {
+      const c = document.querySelector(".fieldmap canvas"); if (!c || !c.width) return false;
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let n = 0; for (let i = 4; i < d.length; i += 4) if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 120) n++;
+      return n > 150;
+    }, null, { timeout: 20000 });
+    assert.match(await page.locator(".legend").innerText(), /Players|Team/);
+    assert.match(await page.locator(".player-row .name").first().innerText(), /Player \d+/);
     const fps = parseFloat(await page.locator(".kpi .k-value").first().innerText());
     assert.ok(fps > 3, `tracking rate ${fps}`);
     const rec = page.locator(".btn-rec");

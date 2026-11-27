@@ -783,8 +783,13 @@ class TrackFuser:
             self.stats["duplicates_merged"] += 1
 
     def _assign_teams(self, t: float) -> None:
-        """Group the tracks by jersey colour (k-means on the appearance embeddings, warm-started so
-        a team keeps its label)."""
+        """Group the tracks by jersey colour.
+
+        Every two seconds the groups are found afresh (deterministic farthest-point k-means on
+        the appearance embeddings) - a partition made early, from the few players tracked so far,
+        must not stick - and then matched to the previous groups so each team keeps its label.
+        The very first labelling orders the groups by size: the smallest (officials) comes last.
+        """
         k = self.cfg.team_clusters
         if k < 2:
             return
@@ -795,18 +800,16 @@ class TrackFuser:
         ]
         if len(tracks) < max(2 * k, 6):
             return
-        X = np.stack([tr.embedding for tr in tracks])
-        X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-12)
         if self._team_centers is None or t - self._team_t >= 2.0:
-            centers = self._team_centers
-            if centers is None:  # farthest-point initialisation: deterministic, spreads the centres
-                first = int(np.argmax(np.linalg.norm(X - X.mean(axis=0), axis=1)))
-                centers = [X[first]]
-                while len(centers) < k:
-                    d = np.min([np.linalg.norm(X - c, axis=1) for c in centers], axis=0)
-                    centers.append(X[int(np.argmax(d))])
-                centers = np.stack(centers)
-            for _ in range(10):
+            X = np.stack([tr.embedding for tr in tracks])
+            X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-12)
+            first = int(np.argmax(np.linalg.norm(X - X.mean(axis=0), axis=1)))
+            centers = [X[first]]
+            while len(centers) < k:
+                d = np.min([np.linalg.norm(X - c, axis=1) for c in centers], axis=0)
+                centers.append(X[int(np.argmax(d))])
+            centers = np.stack(centers)
+            for _ in range(15):
                 labels = np.argmin(np.linalg.norm(X[:, None] - centers[None], axis=2), axis=1)
                 new = np.stack(
                     [
@@ -818,7 +821,13 @@ class TrackFuser:
                 if np.allclose(new, centers):
                     break
                 centers = new
-            self._team_centers, self._team_t = centers, t
+            if self._team_centers is None:
+                order = np.argsort(-np.bincount(labels, minlength=k), kind="stable")
+            else:  # keep each team's label: match the new groups to the old ones
+                cost = np.linalg.norm(self._team_centers[:, None] - centers[None], axis=2)
+                rows, cols = linear_sum_assignment(cost)
+                order = cols[np.argsort(rows)]
+            self._team_centers, self._team_t = centers[order], t
         for tr in self.tracks.values():
             if tr.embedding is not None and tr.confirmed:
                 e = tr.embedding / max(float(np.linalg.norm(tr.embedding)), 1e-12)

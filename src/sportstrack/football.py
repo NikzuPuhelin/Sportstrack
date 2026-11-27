@@ -814,16 +814,7 @@ class FootballScene:
     def render(self, cam_id: str, frame: int) -> np.ndarray:
         """A plausible picture: grass, yard lines, team-coloured stick figures, the ball."""
         cam = self.cameras[cam_id]
-        w, h = cam.image_size
-        img = np.full((h, w, 3), (52, 112, 58), np.uint8)
-        img[: h // 5] = (50, 104, 54)
-        for x in np.arange(-60, 80, 5 * YARD):
-            self._line(img, cam, (x, -HALF_WIDTH, 0), (x, HALF_WIDTH, 0), (210, 220, 210), 1)
-        for y in (-HALF_WIDTH, HALF_WIDTH):
-            self._line(img, cam, (-60, y, 0), (80, y, 0), (235, 240, 235), 2)
-        self._line(
-            img, cam, (0, -HALF_WIDTH, 0), (0, HALF_WIDTH, 0), (60, 190, 235), 2
-        )  # line of scrimmage
+        img = self._background(cam_id).copy()
         order = np.argsort(-self.view(cam_id, frame)["depth"].mean(axis=1))
         v = self.view(cam_id, frame)
         for k in order:
@@ -867,6 +858,24 @@ class FootballScene:
                     cv2.LINE_AA,
                 )
         return img
+
+    def _background(self, cam_id: str) -> np.ndarray:
+        """Grass and field markings as one camera sees them (the same in every frame: cached)."""
+        cache = self.__dict__.setdefault("_bg_cache", {})
+        if cam_id not in cache:
+            cam = self.cameras[cam_id]
+            w, h = cam.image_size
+            img = np.full((h, w, 3), (52, 112, 58), np.uint8)
+            img[: h // 5] = (50, 104, 54)
+            for x in np.arange(-60, 80, 5 * YARD):
+                self._line(img, cam, (x, -HALF_WIDTH, 0), (x, HALF_WIDTH, 0), (210, 220, 210), 1)
+            for y in (-HALF_WIDTH, HALF_WIDTH):
+                self._line(img, cam, (-60, y, 0), (80, y, 0), (235, 240, 235), 2)
+            self._line(
+                img, cam, (0, -HALF_WIDTH, 0), (0, HALF_WIDTH, 0), (60, 190, 235), 2
+            )  # line of scrimmage
+            cache[cam_id] = img
+        return cache[cam_id]
 
     @staticmethod
     def _line(img, cam, a, b, color, thick):

@@ -375,10 +375,12 @@ class StartDefaults:
     equipment: bool = True
     demo_cameras: int = 4
     demo_players: int = 2
+    demo_scene: str = "walk"  # walk | football
 
 
 _START_SOURCES = ("demo", "auto", "devices", "rig")
 _MODES = ("auto", "3d", "2d")
+_DEMO_SCENES = ("walk", "football")
 
 
 def validate_start(data: dict[str, Any]) -> StartDefaults:
@@ -394,6 +396,8 @@ def validate_start(data: dict[str, Any]) -> StartDefaults:
         raise ValueError(f"source must be one of {', '.join(_START_SOURCES)}")
     if d.mode not in _MODES:
         raise ValueError(f"mode must be one of {', '.join(_MODES)}")
+    if d.demo_scene not in _DEMO_SCENES:
+        raise ValueError(f"demo_scene must be one of {', '.join(_DEMO_SCENES)}")
     if not isinstance(d.devices, list) or not all(
         isinstance(x, str) and x.strip() for x in d.devices
     ):

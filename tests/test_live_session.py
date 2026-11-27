@@ -37,6 +37,27 @@ def _session(tmp_path, cfg=None, **opts):
 # ------------------------------------------------------------------------------- demo (3D)
 
 
+def test_football_demo_tracks_players_officials_teams_and_the_ball(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # the pre-rendered play goes here
+    session = _session(
+        tmp_path / "out", demo=True, demo_scene="football", demo_cameras=4, max_frames=20
+    )
+    summary = session.run()
+    assert session.mode == "3d" and summary.frames == 20
+    assert session.cfg.fusion.team_clusters == 3  # offence, defence, officials
+    log = TrackingLog(session.out_dir / "tracking.jsonl")
+    last = list(log.frames())[-1]
+    assert len(last.players) >= 20  # 22 players and 2 officials, in contact
+    assert {p.team for p in last.players} <= {0, 1, 2}
+    assert any(p.team is not None for p in last.players)
+    assert (tmp_path / "cache" / "sportstrack").glob("football_*.pkl")  # second start is instant
+
+
+def test_unknown_demo_scene_is_refused(tmp_path):
+    with pytest.raises(LiveStartError, match="walk or football"):
+        _session(tmp_path, demo=True, demo_scene="cricket").run()
+
+
 def test_demo_3d_session_writes_log_summary_config_and_video(tmp_path):
     session = _session(tmp_path, _cfg(record_overlay=True), demo=True, max_frames=45, csv=True)
     summary = session.run()

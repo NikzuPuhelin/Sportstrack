@@ -346,3 +346,33 @@ def test_shutdown_stops_a_running_session(tmp_path):
     wait_for(lambda: m.status()["state"] == "live")
     m.shutdown()
     assert not m.active and FakeSession.instances[0].stop_event.is_set()
+
+
+def test_players_carry_what_the_field_map_needs(mgr):
+    p = player(7, 3.0)
+    p.team, p.predicted = 1, True
+    p.root_filtered, p.root_velocity_mps = np.array([12.5, -3.0, 0.9]), np.array([2.0, 0.5, 0.0])
+    ball = make_equipment((1.0, 2.0, 0.5), tid=3)
+    ball.observed, ball.held_by = False, 7
+    FakeSession.results = [FrameResult(0, 1.0, [p, player(8, 1.0)], [ball], [])]
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["frames"] == 1)
+    a, b = mgr.status()["players"]
+    assert (a["x"], a["y"], a["vx"], a["vy"]) == (12.5, -3.0, 2.0, 0.5)
+    assert a["team"] == 1 and a["predicted"] is True
+    assert a["team_color"] != a["color"] and a["team_color"].startswith(
+        "#"
+    )  # the team's, not the ID's
+    assert b["team"] is None and b["team_color"] == b["color"]  # no team known: own colour
+    (o,) = mgr.status()["objects"]
+    assert (o["x"], o["y"], o["z"], o["held_by"], o["observed"]) == (1.0, 2.0, 0.5, 7, False)
+
+
+def test_demo_scene_reaches_the_session(mgr):
+    mgr.start({"source": "demo", "demo_scene": "football", "demo_cameras": 6})
+    wait_for(lambda: FakeSession.instances)
+    assert FakeSession.instances[0].opts.demo_scene == "football"
+    assert FakeSession.instances[0].opts.demo_cameras == 6
+    mgr.stop()
+    with pytest.raises(ValueError, match="demo_scene"):
+        mgr.start({"source": "demo", "demo_scene": "cricket"})

@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { h, render } from "../dom.js";
 import { EVENT_LABELS, clock, greeting, plural, speedText, speedUnit } from "../format.js";
+import { FieldMap } from "../fieldmap.js";
 import { icon } from "../icons.js";
 import { onSession, onUi, refreshSession, ui } from "../state.js";
 import { toast } from "../ui.js";
@@ -46,6 +47,12 @@ export function mount(root, ctx) {
   const camsCard = h("section", { class: "card" });
   const playersCard = h("section", { class: "card" });
   const eventsCard = h("section", { class: "card" });
+  const mapHost = h("div", { class: "fieldmap" });
+  const mapLegend = h("div", { class: "legend" });
+  const mapCount = h("span", { class: "count" });
+  const mapCard = h("section", { class: "card", hidden: true },
+    h("div", { class: "card-head" }, h("h2", {}, "Field map"), mapCount), mapHost, mapLegend);
+  let fieldMap = null;
 
   root.append(
     h("header", { class: "page-head" },
@@ -53,7 +60,7 @@ export function mount(root, ctx) {
       h("div", { class: "page-actions" }, pill, actions)),
     banners,
     h("div", { class: "live-grid" },
-      h("div", { class: "stack" }, stage, h("div", { class: "kpis" }, k.fps.el, k.players.el, k.objects.el, k.time.el)),
+      h("div", { class: "stack" }, stage, h("div", { class: "kpis" }, k.fps.el, k.players.el, k.objects.el, k.time.el), mapCard),
       h("aside", { class: "stack" }, camsCard, playersCard, eventsCard)));
 
   const keys = {};
@@ -170,7 +177,7 @@ export function mount(root, ctx) {
 
   function drawPlayers(s) {
     const is2d = s.mode === "2d";
-    const sig = is2d ? s.people : s.players.map((p) => [p.id, p.speed_mps, p.color]);
+    const sig = is2d ? s.people : s.players.map((p) => [p.id, p.speed_mps, p.team_color || p.color, p.predicted]);
     if (!changed("players", [sig, ui.units, s.state])) return;
     let body;
     if (s.state !== "live") body = h("p", { class: "empty-inline" }, "Tracked players show up here.");
@@ -180,12 +187,34 @@ export function mount(root, ctx) {
         h("span", { class: "chip", style: { background: "var(--accent)" } }), h("span", { class: "name" }, cid), h("span", { class: "val" }, plural(n, "person", "people")))))
         : h("p", { class: "empty-inline" }, "Waiting for detections…");
     } else {
-      body = s.players.length ? h("div", { class: "list" }, s.players.map((p) => h("div", { class: "player-row" },
-        h("span", { class: "chip", style: { background: p.color } }), h("span", { class: "name" }, `Player ${p.id}`),
+      body = s.players.length ? h("div", { class: "list scroll" }, s.players.map((p) => h("div", { class: "player-row" },
+        h("span", { class: "chip", style: { background: p.team_color || p.color } }),
+        h("span", { class: "name" }, "Player ", h("b", {}, String(p.id)), p.predicted ? h("span", { class: "pill pill-warn tiny" }, "hidden") : null),
         h("span", { class: "val" }, speedText(p.speed_mps, ui.units), h("small", {}, speedUnit(ui.units))))))
         : h("p", { class: "empty-inline" }, "No players in view yet.");
     }
     render(playersCard, h("div", { class: "card-head" }, h("h2", {}, is2d ? "People in view" : "Players"), !is2d && s.state === "live" ? h("span", { class: "count" }, String(s.players.length)) : null), body);
+  }
+
+  function drawMap(s) {
+    const show = s.mode === "3d" && (s.state === "live" || s.state === "stopping");
+    mapCard.hidden = !show;
+    if (!show) { if (fieldMap) { fieldMap.destroy(); fieldMap = null; } return; }
+    if (!fieldMap) fieldMap = new FieldMap(mapHost);
+    fieldMap.update(s.players, s.objects);
+    const sig = s.players.map((p) => [p.team, p.team_color]);
+    if (!changed("legend", [sig, s.objects.length])) return;
+    const groups = new Map();
+    for (const p of s.players) {
+      const g = groups.get(p.team ?? "x") || { color: p.team_color || p.color, n: 0, team: p.team };
+      g.n += 1; groups.set(p.team ?? "x", g);
+    }
+    const names = (t, i) => (t == null ? "Players" : t === 2 && groups.size >= 3 ? "Officials" : `Team ${t + 1}`);
+    mapCount.textContent = `${plural(s.players.length, "player")} · ${plural(s.objects.length, "object")}`;
+    render(mapLegend, ...[...groups.values()].sort((a, b) => (a.team ?? 9) - (b.team ?? 9)).map((g, i) =>
+      h("span", { class: "legend-item" }, h("i", { class: "chip-dot", style: { background: g.color } }), `${names(g.team, i)} · ${g.n}`)),
+      s.objects.length ? h("span", { class: "legend-item" }, h("i", { class: "chip-dot", style: { background: "#ffc400" } }), "Ball") : null,
+      h("span", { class: "legend-item muted" }, "dashed = hidden, position predicted"));
   }
 
   function drawEvents(s) {
@@ -202,10 +231,10 @@ export function mount(root, ctx) {
     if (!s) return;
     if (lastState && lastState !== s.state && lastState === "live" && s.state === "idle") toast("Session saved");
     lastState = s.state;
-    drawPill(s); drawActions(s); drawBanners(s); drawStage(s); drawKpis(s); drawCameras(s); drawPlayers(s); drawEvents(s);
+    drawPill(s); drawActions(s); drawBanners(s); drawStage(s); drawKpis(s); drawCameras(s); drawPlayers(s); drawMap(s); drawEvents(s);
   }
 
   const offSession = onSession(update);
   const offUi = onUi(() => { keys.players = null; if (ctx.store.session) drawPlayers(ctx.store.session); });
-  return { unmount() { offSession(); offUi(); clearTimeout(retryTimer); if (img) img.src = ""; } };
+  return { unmount() { offSession(); offUi(); clearTimeout(retryTimer); if (fieldMap) fieldMap.destroy(); if (img) img.src = ""; } };
 }

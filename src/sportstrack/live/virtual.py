@@ -8,16 +8,26 @@ with realistic pixel noise, so every stage - capture, synchronisation, fusion, f
 recording, logging - runs exactly as it would on real cameras.
 
 The scene is played back and forth (ping-pong) so a demo can run indefinitely without jumps.
+
+``football`` is the demanding demo: the scripted NFL-style play of :mod:`sportstrack.football` with
+22 players and two officials in contact, a ball that is snapped, thrown, caught and lost in a pile,
+and detector noise - the situation the tracker is built to survive.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import os
+import pickle
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 import cv2
 import numpy as np
 
+from ..football import FootballEquipmentDetector, FootballPoseTracker, FootballScene
 from ..skeleton import COCO_EDGES
 from ..synthetic import SyntheticEquipmentDetector, SyntheticPoseTracker, SyntheticScene
 from ..types import CameraFrame, EquipmentDetection2D, PersonDetection2D
@@ -77,7 +87,7 @@ class VirtualCamera:
         pass
 
 
-def _scene_frame(scene: SyntheticScene, frame: CameraFrame) -> CameraFrame:
+def _scene_frame(scene: SyntheticScene | FootballScene, frame: CameraFrame) -> CameraFrame:
     return dataclasses.replace(frame, index=pingpong(frame.source_index, scene.n_frames))
 
 
@@ -110,3 +120,118 @@ def make_demo_scene(n_players: int = 2, n_cameras: int = 4, fps: float = 30.0, s
         ball_miss_prob=0.1,
         seed=seed,
     )
+
+
+# ----------------------------------------------------------------------------- football demo
+
+
+def make_football_scene(
+    n_cameras: int = 6, fps: float = 15.0, seed: int = 0, difficulty: str = "normal"
+) -> FootballScene:
+    """The scripted play at a rate a laptop can render and track in real time."""
+    return FootballScene(
+        seed=seed, fps=fps, duration_s=9.0, n_cameras=n_cameras, difficulty=difficulty
+    )
+
+
+_FOOTBALL_CACHE_VERSION = 1
+
+
+def _cache_dir() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sportstrack"
+
+
+def prepare_football_frames(
+    scene: FootballScene, progress: Callable[[str], None] | None = None
+) -> dict[str, list[np.ndarray]]:
+    """Render the whole play once, per camera, and keep each picture as a JPEG.
+
+    Drawing 24 stick figures in Python, six cameras at a time, would eat the interpreter lock the
+    tracker needs; decoding a JPEG releases it.  The pictures are kept on disk too, so only the
+    first start of a given rig pays the few seconds this takes.
+    """
+    ids = list(scene.cameras)
+    key = hashlib.sha1(
+        repr(
+            (_FOOTBALL_CACHE_VERSION, scene.seed, scene.fps, scene.n_frames, ids,
+             [scene.cameras[c].image_size for c in ids], scene.difficulty)
+        ).encode()
+    ).hexdigest()[:16]  # fmt: skip
+    path = _cache_dir() / f"football_{key}.pkl"
+    try:
+        with path.open("rb") as fh:
+            cached = pickle.load(fh)
+        if set(cached) == set(ids):
+            return cached
+    except (OSError, pickle.UnpicklingError, EOFError, AttributeError):
+        pass
+    if progress:
+        progress(f"Rendering the football play for {len(ids)} cameras (first start only)...")
+    frames: dict[str, list[np.ndarray]] = {}
+    for cid in ids:
+        frames[cid] = [
+            cv2.imencode(".jpg", scene.render(cid, f), [cv2.IMWRITE_JPEG_QUALITY, 92])[1]
+            for f in range(scene.n_frames)
+        ]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("wb") as fh:
+            pickle.dump(frames, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.replace(path)
+    except OSError:
+        pass  # a read-only home: just render every time
+    return frames
+
+
+class FootballVirtualCamera:
+    """``FrameGrabber`` that plays one camera's view of the football play in real time."""
+
+    def __init__(
+        self,
+        scene: FootballScene,
+        camera_id: str,
+        fps: float | None = None,
+        frames: dict[str, list[np.ndarray]] | None = None,
+    ):
+        self.scene, self.camera_id = scene, camera_id
+        self.fps = float(fps or scene.fps)
+        self.size = scene.cameras[camera_id].image_size
+        self._frames = frames
+        self._k = 0
+        self._epoch = 0.0
+
+    def open(self) -> None:
+        if self._frames is None:  # not prepared up front: do it now (slow, but correct)
+            self._frames = prepare_football_frames(self.scene)
+        self._k = 0
+        self._epoch = time.monotonic()
+
+    def read(self) -> np.ndarray | None:
+        delay = self._epoch + self._k / self.fps - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        jpeg = self._frames[self.camera_id][pingpong(self._k, self.scene.n_frames)]
+        self._k += 1
+        return cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
+
+    def close(self) -> None:
+        pass
+
+
+class FootballDemoPoseTracker:
+    """The simulated pose detector + per-camera tracker, driven by the camera's frame counter."""
+
+    def __init__(self, scene: FootballScene, camera_id: str):
+        self.scene, self._inner = scene, FootballPoseTracker(scene, camera_id)
+
+    def track(self, frame: CameraFrame) -> list[PersonDetection2D]:
+        return self._inner.track(_scene_frame(self.scene, frame))
+
+
+class FootballDemoEquipmentDetector:
+    def __init__(self, scene: FootballScene, camera_id: str):
+        self.scene, self._inner = scene, FootballEquipmentDetector(scene, camera_id)
+
+    def detect(self, frame: CameraFrame) -> list[EquipmentDetection2D]:
+        return self._inner.detect(_scene_frame(self.scene, frame))

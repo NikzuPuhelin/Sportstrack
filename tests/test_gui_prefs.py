@@ -125,6 +125,8 @@ def test_start_defaults_validation():
     assert validate_start({}) == StartDefaults()
     ok = validate_start({"source": "rig", "rig": "/x/rig.yaml", "mode": "3d", "demo_cameras": 3})
     assert ok.source == "rig" and ok.demo_cameras == 3
+    assert validate_start({"demo_scene": "football"}).demo_scene == "football"
+    assert StartDefaults().demo_scene == "walk"
     for bad, message in [
         ({"source": "usb"}, "source must"),
         ({"mode": "4d"}, "mode must"),
@@ -135,6 +137,7 @@ def test_start_defaults_validation():
         ({"demo_cameras": 1}, "demo_cameras"),
         ({"demo_players": 7}, "demo_players"),
         ({"demo_cameras": True}, "demo_cameras"),
+        ({"demo_scene": "cricket"}, "demo_scene"),
         ({"surprise": 1}, "unknown start options"),
     ]:
         with pytest.raises(ValueError, match=message):

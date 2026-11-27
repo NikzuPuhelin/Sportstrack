@@ -71,6 +71,7 @@ class LiveOptions:
     demo: bool = False
     demo_cameras: int = 4
     demo_players: int = 2
+    demo_scene: str = "walk"  # walk | football (22 players, two officials, two balls)
     mode: str = "auto"  # auto | 3d | 2d
     duration_s: float | None = None
     max_frames: int | None = None
@@ -164,22 +165,40 @@ class LiveSession:
             from .virtual import (
                 DemoEquipmentDetector,
                 DemoPoseTracker,
+                FootballDemoEquipmentDetector,
+                FootballDemoPoseTracker,
+                FootballVirtualCamera,
                 VirtualCamera,
                 make_demo_scene,
+                make_football_scene,
+                prepare_football_frames,
             )
 
-            scene = make_demo_scene(o.demo_players, o.demo_cameras)
+            if o.demo_scene not in ("walk", "football"):
+                raise LiveStartError("demo scene must be walk or football")
+            if o.demo_scene == "football":
+                scene = make_football_scene(o.demo_cameras)
+                if self.cfg.fusion.team_clusters == 0:  # offence / defence / officials
+                    self.cfg.fusion.team_clusters = 3
+                frames = prepare_football_frames(scene, o.announce)
+                grabber, pose_cls, equip_cls = (
+                    lambda sc, c: FootballVirtualCamera(sc, c, frames=frames),
+                    FootballDemoPoseTracker,
+                    FootballDemoEquipmentDetector,
+                )
+            else:
+                scene = make_demo_scene(o.demo_players, o.demo_cameras)
+                grabber, pose_cls, equip_cls = VirtualCamera, DemoPoseTracker, DemoEquipmentDetector
             ids = list(scene.cameras)
             return _Plan(
                 mode="2d" if o.mode == "2d" else "3d",
                 camera_ids=ids,
-                grabbers={c: (lambda c=c: VirtualCamera(scene, c)) for c in ids},
+                grabbers={c: (lambda c=c: grabber(scene, c)) for c in ids},
                 settings={c: self._settings_for(None) for c in ids},
                 latencies={},
-                pose={c: DemoPoseTracker(scene, c) for c in ids},
+                pose={c: pose_cls(scene, c) for c in ids},
                 equipment={
-                    c: DemoEquipmentDetector(scene, c) if o.equipment else NullEquipmentDetector()
-                    for c in ids
+                    c: equip_cls(scene, c) if o.equipment else NullEquipmentDetector() for c in ids
                 },
                 devices={c: f"virtual camera ({c})" for c in ids},
                 cameras=scene.cameras,

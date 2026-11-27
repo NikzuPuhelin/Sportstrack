@@ -189,3 +189,12 @@ details.fold > :not(summary) { margin-top: var(--s4); }
   .session-row { grid-template-columns: 96px minmax(0, 1fr); }
   .settings .card { padding: 16px; }
 }
+
+/* field map */
+.fieldmap { position: relative; height: 320px; border-radius: var(--r-m); border: 1px solid var(--line); overflow: hidden; background: var(--surface-2); }
+.fieldmap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: var(--s3); font-size: 12px; color: var(--text-2); }
+.legend-item { display: inline-flex; align-items: center; gap: 7px; }
+.legend-item .chip-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.list.scroll { max-height: 380px; overflow-y: auto; padding-right: 4px; }
+.pill.tiny { font-size: 10px; padding: 1px 7px; margin-left: 8px; }

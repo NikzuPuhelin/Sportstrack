@@ -122,7 +122,7 @@ class LiveOverlay:
         for cid, frame in frames.items():
             tiles[cid] = render_overlay(
                 frame.image, self.cameras[cid], result.players, result.equipment,
-                people_by_cam.get(cid, ()), result.timestamp,
+                people_by_cam.get(cid, ()), result.timestamp, out_width=self.hub.tile_width,
             )  # fmt: skip
         info = [f"players {len(result.players)}", f"objects {len(result.equipment)}"]
         if result.events:
