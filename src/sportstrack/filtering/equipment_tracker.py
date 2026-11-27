@@ -43,6 +43,11 @@ class EquipmentTracker3D:
         self._tracks: list[_Track] = []
         self._next_id = 1
 
+    def _acceleration(self, label: str) -> np.ndarray | None:
+        if label in self.cfg.ballistic_labels and self.cfg.gravity_mps2 > 0:
+            return np.array([0.0, 0.0, -self.cfg.gravity_mps2])  # world frame is Z-up
+        return None
+
     def update(self, observations: Sequence[EquipmentObservation3D], t: float) -> list[Equipment3D]:
         cfg = self.cfg
         for tr in self._tracks:
@@ -90,7 +95,10 @@ class EquipmentTracker3D:
                         self._next_id,
                         obs.label,
                         ConstantVelocityKalman3D(
-                            obs.position, cfg.kalman_accel_noise_mps2, cfg.kalman_meas_noise_m
+                            obs.position,
+                            cfg.kalman_accel_noise_mps2,
+                            cfg.kalman_meas_noise_m,
+                            acceleration=self._acceleration(obs.label),
                         ),
                         last_t=t,
                         score=obs.score,

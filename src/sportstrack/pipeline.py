@@ -7,9 +7,12 @@ All collaborators are injected, so the same orchestrator runs real videos + YOLO
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 
@@ -20,9 +23,17 @@ from .detection.base import AppearanceEncoder, EquipmentDetector, PoseTracker
 from .export import Exporter, build_exporters, build_metadata
 from .filtering import EquipmentTracker3D, SkeletonSmoother
 from .fusion import EquipmentFuser, PlayerFuser
+from .ingest.subframe import SubFrameCorrector
 from .kinematics import InteractionDetector, KinematicsEngine
-from .types import FrameResult, FrameSource, SyncedFrameSet
+from .types import CameraFrame, FrameResult, FrameSource, SyncedFrameSet
 from .viz import NullViewer, OverlayWriter, Viewer3D, make_viewer
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+class CameraFailureError(RuntimeError):
+    """A camera's detector failed too many frames in a row; the run cannot continue sensibly."""
 
 
 class TrackingPipeline:
@@ -60,31 +71,89 @@ class TrackingPipeline:
         self.kinematics = KinematicsEngine(cfg.kinematics)
         self.interactions = InteractionDetector(cfg.interactions)
         self.timer = StageTimer()
+        self.subframe = (
+            SubFrameCorrector(cfg.sync.subframe_max_alpha)
+            if cfg.sync.subframe_interpolation
+            else None
+        )
+        self._failures: dict[tuple[str, str], int] = {}
+        self._pool = (
+            ThreadPoolExecutor(max_workers=cfg.runtime.workers, thread_name_prefix="cam")
+            if cfg.runtime.workers > 1
+            else None
+        )
+
+    # ------ per-camera fan-out
+    def _per_camera(
+        self,
+        stage: str,
+        frames: Mapping[str, CameraFrame],
+        fn: Callable[[str, CameraFrame], list[T]],
+    ) -> dict[str, list[T]]:
+        """Run ``fn`` for every camera (concurrently if configured) with fault isolation.
+
+        One camera raising - a corrupt frame, a CUDA hiccup - yields no detections from that
+        camera for the frame instead of killing the whole recording.  Only a camera that fails
+        ``runtime.max_camera_failures`` frames *in a row* aborts the run.
+        """
+
+        def guarded(cid: str, frame: CameraFrame) -> list[T]:
+            key = (stage, cid)
+            try:
+                out = fn(cid, frame)
+            except Exception as exc:
+                n = self._failures[key] = self._failures.get(key, 0) + 1
+                logger.warning(
+                    "%s/%s failed on frame %d (%d in a row): %r", stage, cid, frame.index, n, exc
+                )
+                if n >= self.cfg.runtime.max_camera_failures:
+                    raise CameraFailureError(
+                        f"{stage}/{cid} failed {n} consecutive frames; last error: {exc!r}"
+                    ) from exc
+                return []
+            self._failures[key] = 0
+            return out
+
+        if self._pool is None:
+            return {cid: guarded(cid, f) for cid, f in frames.items()}
+        futures = {cid: self._pool.submit(guarded, cid, f) for cid, f in frames.items()}
+        return {cid: fut.result() for cid, fut in futures.items()}
 
     # ------------------------------------------------------------------ one synchronised instant
     def process(self, synced: SyncedFrameSet) -> FrameResult:
         t, timer = synced.timestamp, self.timer
 
-        # Stage 3: per-camera dual-stream detection.
-        # TODO(perf): run cameras concurrently / batch them on the GPU.
-        with timer.stage("3a_pose"):
-            people = {cid: self.pose_trackers[cid].track(f) for cid, f in synced.frames.items()}
-        if self.encoder is not None:
-            with timer.stage("3a_reid_embed"):
-                for cid, dets in people.items():
-                    for d in dets:
-                        d.embedding = self.encoder.embed(synced.frames[cid].image, d.bbox_xyxy)
-        with timer.stage("3b_equipment"):
-            equip2d = {
-                cid: self.equipment_detectors[cid].detect(f) for cid, f in synced.frames.items()
-            }
+        # Stage 3: per-camera dual-stream detection (cameras run concurrently if workers > 1).
+        def pose_and_embed(cid: str, frame: CameraFrame):
+            dets = self.pose_trackers[cid].track(frame)
+            if self.encoder is not None:
+                for d in dets:
+                    d.embedding = self.encoder.embed(frame.image, d.bbox_xyxy)
+            return dets
 
-        # Stage 4: cross-camera association, triangulation, filtering.
-        # TODO(sync): interpolate 2D detections by CameraFrame.sub_frame_residual before fusing.
+        with timer.stage("3a_pose"):
+            people = self._per_camera("pose", synced.frames, pose_and_embed)
+        with timer.stage("3b_equipment"):
+            equip2d = self._per_camera(
+                "equipment", synced.frames, lambda cid, f: self.equipment_detectors[cid].detect(f)
+            )
+
+        # Stage 4: put every camera on the same instant, then associate / triangulate / filter.
+        fuse_people, fuse_equip = people, equip2d
+        if self.subframe is not None:
+            with timer.stage("4_subframe"):
+                fuse_people = {
+                    cid: self.subframe.correct_people(synced.frames[cid], dets)
+                    for cid, dets in people.items()
+                }
+                fuse_equip = {
+                    cid: self.subframe.correct_equipment(synced.frames[cid], dets)
+                    for cid, dets in equip2d.items()
+                }
         with timer.stage("4a_fuse_players"):
-            players = self.player_fuser.fuse(people, t)
+            players = self.player_fuser.fuse(fuse_people, t)
         with timer.stage("4b_fuse_equipment"):
-            equipment = self.equipment_tracker.update(self.equipment_fuser.fuse(equip2d), t)
+            equipment = self.equipment_tracker.update(self.equipment_fuser.fuse(fuse_equip), t)
         with timer.stage("4c_smooth"):
             for p in players:
                 self.smoother.smooth(p, t)
@@ -133,6 +202,11 @@ class TrackingPipeline:
                     reproj_sum, reproj_n = reproj_sum + float(e.sum()), reproj_n + len(e)
                 if on_frame is not None:
                     on_frame(result)
+                every = self.cfg.runtime.log_every_frames
+                if every and n % every == 0:
+                    logger.info(
+                        "processed %d frames (%.1f fps)", n, n / (time.perf_counter() - start)
+                    )
         finally:
             self.close()
         wall = time.perf_counter() - start
@@ -148,6 +222,8 @@ class TrackingPipeline:
         )
 
     def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
         for closer in (self.source.close, self.exporter.close, self.viewer.close,
                        self.overlay.close if self.overlay else lambda: None):  # fmt: skip
             closer()

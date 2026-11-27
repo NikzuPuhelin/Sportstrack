@@ -12,4 +12,4 @@ Package layout mirrors the five pipeline stages in the MVP specification:
     viz/          Stage 5  2D debug overlays and the 3D viewport
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

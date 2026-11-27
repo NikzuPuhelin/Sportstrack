@@ -70,7 +70,7 @@ class CsvExporter:
             ("equipment", EQUIPMENT_COLS),
             ("events", EVENT_COLS),
         ):
-            fh = open(out / f"{name}.csv", "w", newline="", encoding="utf-8")
+            fh = open(out / f"{name}.csv", "w", newline="", encoding="utf-8")  # noqa: SIM115 - streamed, closed in close()
             w = csv.writer(fh)
             w.writerow(cols)
             self._files[name], self._writers[name] = fh, w

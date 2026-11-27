@@ -18,8 +18,9 @@ class EquipmentFuser:
     """Associates same-label detections across cameras by ray distance, then triangulates.
 
     The detection box centre is used as the 3D point - accurate for balls, an approximation for
-    elongated gear.  TODO: for rackets / sticks / clubs, triangulate both ends of the box's long
-    axis (or a pose-style keypoint model) so orientation is available for strike analysis.
+    elongated gear.  Axis-aligned boxes do not say which diagonal the implement lies along, so
+    orientation (rackets / sticks / clubs) needs a keypoint-style detector behind the same
+    ``EquipmentDetector`` protocol; see the README's "Known limitations".
     """
 
     def __init__(self, cfg: FusionConfig, cameras: Mapping[str, CameraModel]):

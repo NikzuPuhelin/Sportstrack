@@ -8,22 +8,26 @@ from .extrinsics import (
 )
 from .intrinsics import (
     IntrinsicCalibrationError,
+    calibrate_from_charuco,
     calibrate_from_corners,
     calibrate_from_images,
     checkerboard_object_points,
+    make_charuco_board,
 )
 
 __all__ = [
     "CalibrationError",
     "CameraModel",
     "ExtrinsicsReport",
-    "Intrinsics",
     "IntrinsicCalibrationError",
+    "Intrinsics",
+    "calibrate_from_charuco",
     "calibrate_from_corners",
     "calibrate_from_images",
     "checkerboard_object_points",
     "load_points_json",
     "look_at",
+    "make_charuco_board",
     "match_landmarks",
     "solve_extrinsics",
 ]

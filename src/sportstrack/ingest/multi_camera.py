@@ -50,7 +50,7 @@ class SyncedVideoReader:
             frames: dict[str, CameraFrame] = {}
             for cam_id, src in self._sources.items():
                 idx_f = (t + self._offsets[cam_id]) * src.fps
-                idx = min(max(int(round(idx_f)), 0), src.frame_count - 1)
+                idx = min(max(round(idx_f), 0), src.frame_count - 1)
                 image = src.read_at(idx)
                 if image is None:
                     return  # truncated / undecodable file: stop cleanly

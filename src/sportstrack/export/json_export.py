@@ -13,7 +13,7 @@ from .schema import SCHEMA_VERSION, event_to_dict, frame_to_dict, to_jsonable
 class JsonExporter:
     def __init__(self, path: str | Path, metadata: dict[str, Any]):
         self.path = Path(path)
-        self._fh = open(self.path, "w", encoding="utf-8")
+        self._fh = open(self.path, "w", encoding="utf-8")  # noqa: SIM115 - streamed, closed in close()
         self._first = True
         self._events: list[dict[str, Any]] = []
         version, meta = json.dumps(SCHEMA_VERSION), json.dumps(to_jsonable(metadata))

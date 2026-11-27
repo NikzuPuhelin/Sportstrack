@@ -88,12 +88,61 @@ def calibrate_from_images(
     return intr, rms, used
 
 
-def calibrate_from_charuco(*_args, **_kwargs):  # pragma: no cover - TODO
-    """TODO(week 1): ChArUco variant.
+def make_charuco_board(
+    squares_xy: tuple[int, int],
+    square_size_m: float,
+    marker_size_m: float,
+    dictionary: str = "DICT_5X5_100",
+) -> cv2.aruco.CharucoBoard:
+    """Build a ChArUco board; ``squares_xy`` counts squares (not inner corners)."""
+    dict_id = getattr(cv2.aruco, dictionary, None)
+    if dict_id is None:
+        raise IntrinsicCalibrationError(f"unknown ArUco dictionary {dictionary!r}")
+    if marker_size_m >= square_size_m:
+        raise IntrinsicCalibrationError("marker_size_m must be smaller than square_size_m")
+    return cv2.aruco.CharucoBoard(
+        tuple(int(v) for v in squares_xy),
+        float(square_size_m),
+        float(marker_size_m),
+        cv2.aruco.getPredefinedDictionary(dict_id),
+    )
 
-    Use ``cv2.aruco.CharucoDetector(board).detectBoard(gray)`` (OpenCV >= 4.7) to get
-    ``charuco_corners`` / ``charuco_ids``, map ids to ``board.getChessboardCorners()``, then pass the
-    per-image (object_points, image_points) lists to :func:`calibrate_from_corners`.
-    ChArUco tolerates partial occlusion, which is useful for wide lenses and large boards.
+
+def calibrate_from_charuco(
+    image_paths: Sequence[str | Path],
+    squares_xy: tuple[int, int],
+    square_size_m: float,
+    marker_size_m: float,
+    dictionary: str = "DICT_5X5_100",
+    min_corners: int = 6,
+) -> tuple[Intrinsics, float, list[Path]]:
+    """Calibrate from ChArUco board photos. Returns (intrinsics, RMS px, used paths).
+
+    ChArUco corners are identified by ID, so - unlike a plain checkerboard - views where the
+    board is partly occluded, cropped or at a steep angle still contribute.  Requires OpenCV
+    >= 4.7 (``cv2.aruco.CharucoDetector``).
     """
-    raise NotImplementedError("ChArUco calibration is not implemented yet")
+    board = make_charuco_board(squares_xy, square_size_m, marker_size_m, dictionary)
+    detector = cv2.aruco.CharucoDetector(board)
+    board_corners = board.getChessboardCorners()  # (N, 3) metres, indexed by corner id
+    obj, img, used = [], [], []
+    size: tuple[int, int] | None = None
+    for p in image_paths:
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if gray is None:
+            continue
+        h, w = gray.shape[:2]
+        if size is None:
+            size = (w, h)
+        elif size != (w, h):
+            raise IntrinsicCalibrationError(f"{p}: image size {(w, h)} differs from {size}")
+        corners, ids, _, _ = detector.detectBoard(gray)
+        if corners is None or ids is None or len(ids) < min_corners:
+            continue
+        obj.append(board_corners[ids.reshape(-1)])
+        img.append(corners.reshape(-1, 2))
+        used.append(Path(p))
+    if size is None:
+        raise IntrinsicCalibrationError("no readable images")
+    intr, rms = calibrate_from_corners(obj, img, size)
+    return intr, rms, used

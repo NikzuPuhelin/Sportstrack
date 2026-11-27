@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping, Sequence
+from itertools import pairwise
 
 import numpy as np
 
@@ -22,5 +23,5 @@ def count_id_switches(sequences: Mapping[Hashable, Sequence[int | None]]) -> int
     switches = 0
     for seq in sequences.values():
         seen = [s for s in seq if s is not None]
-        switches += sum(1 for a, b in zip(seen, seen[1:], strict=False) if a != b)
+        switches += sum(1 for a, b in pairwise(seen) if a != b)
     return switches

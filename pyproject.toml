@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sportstrack"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-camera 3D motion and equipment tracking (MVP skeleton)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,3 +23,18 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RUF"]
+ignore = ["E501", "RUF002", "RUF003"]  # long docstring lines / typographic dashes are fine
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.setuptools.package-data]
+sportstrack = ["py.typed"]

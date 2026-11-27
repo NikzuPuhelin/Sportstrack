@@ -65,8 +65,17 @@ sportstrack sync-offsets --videos data/cam1.mp4 data/cam2.mp4 --mode flash   # o
 
 # 4. Describe the rig (configs/rig.example.yaml), then run
 sportstrack init-config --out configs/my.yaml
-sportstrack run --rig configs/rig.yaml --config configs/my.yaml --out out/game1
+sportstrack run --rig configs/rig.yaml --config configs/my.yaml --out out/game1 -v
 ```
+
+For a ChArUco board (tolerates partial occlusion) use
+`calibrate-intrinsics --board charuco --pattern 7x5 --square-size 0.04 --marker-size 0.03 ...`
+(`--pattern` counts *squares* for ChArUco, inner corners for a checkerboard).
+
+Runtime behaviour is configured under `runtime:` - `workers` runs the cameras' detectors
+concurrently, and a camera that errors on a frame contributes no detections for it rather than
+killing the recording (it aborts only after `max_camera_failures` consecutive failures). The
+inference device defaults to CUDA, then Apple MPS, then CPU.
 
 `run` refuses to start if a video's resolution differs from its calibration's `image_size` — a
 silent, very common source of garbage 3D.
@@ -76,11 +85,11 @@ silent, very common source of garbage 3D.
 ```
 src/sportstrack/
   config.py  rig.py  types.py  skeleton.py  pipeline.py  cli.py  synthetic.py
-  ingest/       video_source, sync (flash/clap/offsets/sub-frame interp), preprocess (letterbox, SAHI tiles), multi_camera
-  calibration/  camera (model, rays, projection), intrinsics, extrinsics
-  detection/    base (Protocols), pose (YOLOv8-Pose), equipment (YOLOv8 / SAHI), reid (appearance)
+  ingest/       video_source, sync (flash/clap/offsets), subframe (sub-frame correction), preprocess (letterbox, SAHI tiles), multi_camera
+  calibration/  camera (model, rays, projection), intrinsics (checkerboard + ChArUco), extrinsics
+  detection/    base (Protocols), pose (YOLOv8-Pose), equipment (YOLOv8 / SAHI), reid (appearance), device (auto GPU)
   fusion/       epipolar, association (Hungarian + GlobalIdManager), triangulation (weighted DLT), player_/equipment_fusion
-  filtering/    one_euro, kalman (3D const-velocity), equipment_tracker (Kalman + Hungarian + gap bridging)
+  filtering/    one_euro, kalman (3D const-velocity / ballistic), equipment_tracker (Kalman + Hungarian + gap bridging)
   kinematics/   metrics (angles, velocities), interactions (possession / strike / release)
   export/       schema, json_export (streaming), csv_export
   viz/          overlay2d (reprojection overlays), viewer3d (Rerun)
@@ -99,16 +108,16 @@ Swapping YOLO for another model, a TensorRT engine or a different viewer touches
 |---|---|---|
 | Temporal sync (genlock, flash/clap offsets) | `ingest/sync.py`, `multi_camera.py` | Implemented + tested. Genlock needs no code. |
 | 30-60 FPS integrity, mixed-fps sampling | `SyncedVideoReader` | Implemented + tested |
-| Sub-frame timestamp interpolation | `sync.interpolate_pose2d`; residual on every `CameraFrame` | Helper tested; **not yet wired into the pipeline** (TODO in `pipeline.py`) |
+| Sub-frame timestamp interpolation | `ingest/subframe.py` (uses `sync.interpolate_pose2d`) | Implemented + tested; poses are interpolated per local track ID, equipment only when a label is unambiguous in both frames |
 | Dual-resolution preprocessing (640 / 1280 / SAHI) | `ingest/preprocess.py`, detector wrappers | Geometry tested; Ultralytics/SAHI do the actual resize/tiling |
-| Intrinsics (`calibrateCamera`) | `calibration/intrinsics.py` | Checkerboard implemented + tested; **ChArUco is a TODO stub** |
+| Intrinsics (`calibrateCamera`) | `calibration/intrinsics.py` | Checkerboard and ChArUco (`--board charuco`) implemented + tested against a synthetic ground-truth camera |
 | Extrinsics (`solvePnP`, 6+ landmarks) | `calibration/extrinsics.py` | Implemented + tested (planar and non-planar) |
 | Stream A: yolov8m-pose + BoT-SORT/ByteTrack, conf >= 0.5 | `detection/pose.py` | Result parsing tested; **live model not run** |
 | Stream B: equipment at 1280 / SAHI, COCO classes | `detection/equipment.py` | Result parsing tested; **live model / SAHI not run** |
 | Fine-tune fallback for non-COCO gear | `EquipmentConfig.weights` + `labels` | Config-only; no training code (200-500 frames, per spec) |
 | Epipolar gate < 0.5 m + Re-ID, Global IDs | `fusion/epipolar.py`, `association.py` | Implemented + tested incl. ID swaps; Re-ID is a colour-histogram baseline |
 | Confidence-weighted DLT triangulation | `fusion/triangulation.py` | Implemented (multi-view, outlier rejection), cross-checked vs `cv2.triangulatePoints` |
-| 3D Kalman on equipment, gap bridging | `filtering/` | Implemented + tested |
+| 3D Kalman on equipment, gap bridging | `filtering/` | Implemented + tested; balls use a ballistic (gravity) model, other gear constant velocity |
 | One-Euro on keypoints | `filtering/one_euro.py` | Implemented + tested (see Tuning) |
 | Joint angles, angular velocity, m/s velocity | `kinematics/metrics.py` | Implemented + tested |
 | Player-to-equipment 3D association | `kinematics/interactions.py` | Implemented; thresholds are sport-specific and untuned |
@@ -156,19 +165,22 @@ auto-calibration, cloud/Web UI/auth.
 
 ## Known limitations / next steps
 
-1. Wire sub-frame interpolation (`CameraFrame.sub_frame_residual`) into the fusion step.
+1. Sub-frame correction extrapolates one step forward when the ideal instant lies after the
+   sampled frame (the pipeline never looks ahead); a one-frame look-ahead buffer would make it
+   pure interpolation at the cost of one frame of latency.
 2. Players seen by a single camera are dropped (cannot be triangulated); a monocular fallback
    would keep them tracked through heavy occlusion.
 3. Equipment position is the detection box centre — fine for balls, approximate for rackets /
    sticks / clubs (triangulate both ends of the box long-axis for orientation).
-4. The equipment Kalman filter is constant-velocity; a ballistic (gravity) model would bridge
-   longer ball gaps more accurately.
+4. Ballistic gap-bridging assumes a Z-up world frame and free flight; a bounce inside a gap is
+   not modelled. On the synthetic bouncing-ball scene it is neutral (2.5 -> 2.8 cm); its benefit
+   is for real, mostly-airborne balls (`ballistic_labels: []` turns it off).
 5. Replace the colour-histogram Re-ID with an OSNet/torchreid encoder for same-kit players.
-6. Cameras are processed sequentially; batch / parallelise per-camera inference on GPU, and
-   consider TensorRT export for throughput.
+6. Per-camera inference can run on threads (`runtime.workers`), but is not batched on the GPU;
+   consider batching and TensorRT export for throughput.
 7. One YOLO model instance is created per camera (Ultralytics keeps tracker state in the model);
    memory grows with camera count.
-8. ChArUco intrinsics, Open3D viewer, real-footage benchmark harness.
+8. Open3D viewer, real-footage benchmark harness.
 
 ## Licensing note
 

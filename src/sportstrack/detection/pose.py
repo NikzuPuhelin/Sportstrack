@@ -9,6 +9,7 @@ import numpy as np
 from ..config import PoseConfig
 from ..skeleton import NUM_KEYPOINTS
 from ..types import CameraFrame, PersonDetection2D
+from .device import resolve_device
 
 
 def _to_numpy(x: Any) -> np.ndarray:
@@ -74,6 +75,7 @@ class YoloPoseTracker:
         self.cfg = cfg
         self.camera_id = camera_id
         self.model = YOLO(cfg.weights)
+        self._device = resolve_device(cfg.device)
 
     def track(
         self, frame: CameraFrame
@@ -85,7 +87,6 @@ class YoloPoseTracker:
             "conf": self.cfg.person_conf_min,
             "verbose": False,
         }
-        if self.cfg.device:
-            kwargs["device"] = self.cfg.device
+        kwargs["device"] = self._device
         results = self.model.track(frame.image, **kwargs)
         return parse_pose_results(results[0], self.camera_id, self.cfg.keypoint_conf_min)

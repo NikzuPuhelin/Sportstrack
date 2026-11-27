@@ -66,7 +66,7 @@ def test_rig_validation(tmp_path):
     one = [{"id": "a", "video": "a.mp4", "calibration": "a.json"}]
     with pytest.raises(ValueError, match="at least two"):
         load_rig(_rig(tmp_path, one))
-    dup = one + [{"id": "a", "video": "b.mp4", "calibration": "b.json"}]
+    dup = [*one, {"id": "a", "video": "b.mp4", "calibration": "b.json"}]
     with pytest.raises(ValueError, match="duplicate"):
         load_rig(_rig(tmp_path, dup, subdir="dup"))
 

@@ -42,7 +42,7 @@ def _project(cam: CameraModel, xyz: np.ndarray) -> np.ndarray:
 
 def _pt(p: np.ndarray) -> tuple[int, int]:
     p = np.clip(p, -1e5, 1e5)
-    return int(round(p[0])), int(round(p[1]))
+    return round(p[0]), round(p[1])
 
 
 def draw_skeleton(img: np.ndarray, pts: np.ndarray, color: Color, thickness: int = 2) -> None:

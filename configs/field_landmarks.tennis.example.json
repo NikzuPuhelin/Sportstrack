@@ -1,0 +1,13 @@
+{
+  "baseline_near_left_corner": [0.0, 0.0, 0.0],
+  "baseline_near_right_corner": [10.97, 0.0, 0.0],
+  "baseline_far_left_corner": [0.0, 23.77, 0.0],
+  "baseline_far_right_corner": [10.97, 23.77, 0.0],
+  "service_line_near_left": [1.37, 6.40, 0.0],
+  "service_line_near_right": [9.60, 6.40, 0.0],
+  "service_line_far_left": [1.37, 17.37, 0.0],
+  "service_line_far_right": [9.60, 17.37, 0.0],
+  "net_post_left_top": [-0.91, 11.885, 1.07],
+  "net_post_right_top": [11.88, 11.885, 1.07],
+  "net_center_top": [5.485, 11.885, 0.914]
+}

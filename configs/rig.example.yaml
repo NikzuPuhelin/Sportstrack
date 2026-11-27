@@ -1,0 +1,20 @@
+# Camera rig for `sportstrack run --rig configs/rig.yaml`.
+# Relative paths resolve against this file's directory.
+# camera_time = reference_time + sync_offset_s  (get offsets from `sportstrack sync-offsets`).
+cameras:
+  - id: cam1
+    video: ../data/cam1.mp4
+    calibration: ../data/calibration/cam1.json
+    sync_offset_s: 0.0
+  - id: cam2
+    video: ../data/cam2.mp4
+    calibration: ../data/calibration/cam2.json
+    sync_offset_s: 0.0
+  - id: cam3
+    video: ../data/cam3.mp4
+    calibration: ../data/calibration/cam3.json
+    sync_offset_s: 0.0
+  - id: cam4
+    video: ../data/cam4.mp4
+    calibration: ../data/calibration/cam4.json
+    sync_offset_s: 0.0

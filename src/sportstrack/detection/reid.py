@@ -2,8 +2,8 @@
 
 The default encoder is a cheap, dependency-free HSV colour histogram of the player's torso
 (jersey colour): enough to disambiguate teams and often individuals.  It is a baseline, not a
-real Re-ID model.  TODO(week 2): add an OSNet / torchreid encoder behind the same interface
-for jersey-colour-identical players.
+real Re-ID model.  Players in identical kit need an OSNet / torchreid-style encoder, which can be
+dropped in behind the same ``AppearanceEncoder`` protocol.
 """
 
 from __future__ import annotations

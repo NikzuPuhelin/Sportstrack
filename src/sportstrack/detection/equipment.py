@@ -15,6 +15,7 @@ import numpy as np
 
 from ..config import EquipmentConfig
 from ..types import CameraFrame, EquipmentDetection2D
+from .device import resolve_device
 from .pose import _to_numpy
 
 
@@ -45,6 +46,7 @@ class YoloEquipmentDetector:
         self.cfg = cfg
         self.camera_id = camera_id
         self._labels = set(cfg.labels)
+        self._device = resolve_device(cfg.device)
         self._sahi_model = None
         self.model = None
         if cfg.use_sahi:
@@ -79,7 +81,7 @@ class YoloEquipmentDetector:
             model_type="ultralytics",
             model_path=self.cfg.weights,
             confidence_threshold=self.cfg.conf_min,
-            device=self.cfg.device or "cpu",  # TODO: default to "cuda:0" when available
+            device=resolve_device(self.cfg.device),
         )
 
     def detect(
@@ -93,8 +95,7 @@ class YoloEquipmentDetector:
             "classes": self._class_ids,
             "verbose": False,
         }
-        if self.cfg.device:
-            kwargs["device"] = self.cfg.device
+        kwargs["device"] = self._device
         result = self.model.predict(frame.image, **kwargs)[0]
         return parse_detect_results(result, self.model.names, self._labels, self.camera_id)
 

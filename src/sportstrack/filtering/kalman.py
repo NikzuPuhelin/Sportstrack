@@ -4,9 +4,9 @@ State ``[x, y, z, vx, vy, vz]`` with white-noise acceleration.  ``predict`` alon
 detection gaps (spec: 2-5 frames) - essential for blurred, fast projectiles.
 
 Implemented directly in numpy (about 40 lines) rather than via ``filterpy``: the maths is
-standard, and it avoids an unmaintained dependency.  Gravity is deliberately not modelled so the
-same filter serves balls, rackets and sticks; add a ballistic control input for ball-only
-tracking if you want tighter gap-bridging.
+standard, and it avoids an unmaintained dependency.  An optional constant ``acceleration`` control
+input (gravity) turns it into a ballistic model for free-flying balls, which bridges long
+detection gaps much more accurately; rackets and sticks keep ``acceleration=None``.
 """
 
 from __future__ import annotations
@@ -21,7 +21,9 @@ class ConstantVelocityKalman3D:
         accel_noise_mps2: float = 30.0,
         meas_noise_m: float = 0.05,
         init_vel_std_mps: float = 10.0,
+        acceleration: np.ndarray | None = None,
     ):
+        self.a = np.zeros(3) if acceleration is None else np.asarray(acceleration, float).reshape(3)
         self.q = float(accel_noise_mps2) ** 2
         self.R = np.eye(3) * float(meas_noise_m) ** 2
         self.x = np.concatenate([np.asarray(z0, dtype=float).reshape(3), np.zeros(3)])
@@ -35,6 +37,8 @@ class ConstantVelocityKalman3D:
         I3 = np.eye(3)
         Q = self.q * np.block([[I3 * dt**4 / 4, I3 * dt**3 / 2], [I3 * dt**3 / 2, I3 * dt**2]])
         self.x = F @ self.x
+        self.x[:3] += 0.5 * self.a * dt**2  # control input: known constant acceleration
+        self.x[3:] += self.a * dt
         self.P = F @ self.P @ F.T + Q
 
     def update(self, z: np.ndarray) -> None:

@@ -92,7 +92,7 @@ def test_rerun_recording_is_written(tmp_path):
 def test_three_players_three_cameras_stress(tmp_path):
     """Middle player passes between two parallel ones, seen from only three cameras."""
     scene = SyntheticScene(n_players=3, n_cameras=3, n_frames=90, keypoint_dropout=0.05)
-    summary, rep = _run(scene, tmp_path)
+    _, rep = _run(scene, tmp_path)
     assert rep["id_switches"] <= 1
     assert rep["player_detection_rate"] > 0.9
     assert rep["mpjpe_m"] < 0.08

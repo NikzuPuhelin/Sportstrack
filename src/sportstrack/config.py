@@ -30,7 +30,7 @@ class PoseConfig:
     imgsz: int = 640
     person_conf_min: float = 0.25
     keypoint_conf_min: float = 0.5  # spec: purge keypoints below 0.5
-    device: str | None = None
+    device: str | None = None  # None / "auto": CUDA, then Apple MPS, then CPU
 
 
 @dataclass
@@ -53,7 +53,7 @@ class EquipmentConfig:
     use_sahi: bool = False
     sahi_slice_size: int = 640
     sahi_overlap_ratio: float = 0.2
-    device: str | None = None
+    device: str | None = None  # None / "auto": CUDA, then Apple MPS, then CPU
 
 
 @dataclass
@@ -61,6 +61,10 @@ class SyncConfig:
     """Stage 1: temporal alignment onto one reference timeline."""
 
     target_fps: float | None = None  # None = use the first camera's fps
+    # Correct each camera's 2D keypoints for its sub-frame sampling residual so every camera
+    # describes the same instant before triangulation (needs >= 2 source frames of history).
+    subframe_interpolation: bool = True
+    subframe_max_alpha: float = 1.5  # clamp on the interpolation / extrapolation factor
 
 
 @dataclass
@@ -97,6 +101,11 @@ class FilterConfig:
     # Kalman on equipment
     kalman_accel_noise_mps2: float = 30.0
     kalman_meas_noise_m: float = 0.05
+    # Ballistic gap-bridging: labels listed here are modelled as free-flying projectiles
+    # (constant acceleration ``gravity_mps2`` along world -Z).  Rackets, bats and other gear
+    # keep the plain constant-velocity model.  Set ``ballistic_labels: []`` to disable.
+    ballistic_labels: list[str] = field(default_factory=lambda: ["sports ball"])
+    gravity_mps2: float = 9.81
     tracker_gate_m: float = 1.5
     max_gap_frames: int = 5  # spec: bridge 2-5 frame detection gaps
     confirm_hits: int = 2
@@ -130,6 +139,15 @@ class ExportConfig:
 
 
 @dataclass
+class RuntimeConfig:
+    """Execution behaviour: concurrency, fault tolerance and progress reporting."""
+
+    workers: int = 1  # per-camera inference threads (1 = sequential); torch releases the GIL
+    max_camera_failures: int = 30  # consecutive per-camera errors before the run aborts
+    log_every_frames: int = 100  # progress log cadence (0 = never)
+
+
+@dataclass
 class Config:
     pose: PoseConfig = field(default_factory=PoseConfig)
     equipment: EquipmentConfig = field(default_factory=EquipmentConfig)
@@ -139,6 +157,7 @@ class Config:
     kinematics: KinematicsConfig = field(default_factory=KinematicsConfig)
     interactions: InteractionConfig = field(default_factory=InteractionConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -162,8 +181,32 @@ def _build(cls: type, data: Mapping[str, Any] | None, where: str) -> Any:
     return cls(**kwargs)
 
 
+def validate_config(cfg: Config) -> Config:
+    """Reject physically meaningless values early, with the offending key in the message."""
+    checks = [
+        (cfg.fusion.epipolar_max_dist_m > 0, "fusion.epipolar_max_dist_m must be > 0"),
+        (cfg.fusion.min_views >= 2, "fusion.min_views must be >= 2 to triangulate"),
+        (0.0 <= cfg.fusion.kp_conf_min <= 1.0, "fusion.kp_conf_min must be in [0, 1]"),
+        (cfg.fusion.reproj_outlier_px > 0, "fusion.reproj_outlier_px must be > 0"),
+        (cfg.filtering.max_gap_frames >= 0, "filtering.max_gap_frames must be >= 0"),
+        (cfg.filtering.confirm_hits >= 1, "filtering.confirm_hits must be >= 1"),
+        (cfg.filtering.gravity_mps2 >= 0, "filtering.gravity_mps2 must be >= 0"),
+        (cfg.kinematics.max_gap_s > 0, "kinematics.max_gap_s must be > 0"),
+        (cfg.pose.imgsz > 0 and cfg.equipment.imgsz > 0, "imgsz values must be > 0"),
+        (cfg.sync.subframe_max_alpha >= 1.0, "sync.subframe_max_alpha must be >= 1"),
+        (cfg.runtime.workers >= 1, "runtime.workers must be >= 1"),
+        (cfg.runtime.max_camera_failures >= 1, "runtime.max_camera_failures must be >= 1"),
+        (set(cfg.export.formats) <= {"json", "csv"}, "export.formats may only list json / csv"),
+        (cfg.export.viewer in {"none", "rerun"}, "export.viewer must be 'none' or 'rerun'"),
+    ]
+    bad = [msg for ok, msg in checks if not ok]
+    if bad:
+        raise ConfigError("invalid configuration: " + "; ".join(bad))
+    return cfg
+
+
 def config_from_dict(data: Mapping[str, Any] | None) -> Config:
-    return _build(Config, data, "config")
+    return validate_config(_build(Config, data, "config"))
 
 
 def load_config(path: str | Path | None = None) -> Config:

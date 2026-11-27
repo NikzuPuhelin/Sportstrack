@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -70,11 +71,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_cal_intrinsics(args: argparse.Namespace) -> int:
-    from .calibration import calibrate_from_images
+    from .calibration import calibrate_from_charuco, calibrate_from_images
 
     paths = sorted(p for pattern in args.images for p in glob.glob(pattern))
     cols, rows = (int(v) for v in args.pattern.lower().split("x"))
-    intr, rms, used = calibrate_from_images(paths, (cols, rows), args.square_size)
+    if args.board == "charuco":
+        if args.marker_size is None:
+            raise SystemExit("--marker-size is required for --board charuco")
+        intr, rms, used = calibrate_from_charuco(
+            paths, (cols, rows), args.square_size, args.marker_size, args.dictionary
+        )
+    else:
+        intr, rms, used = calibrate_from_images(paths, (cols, rows), args.square_size)
     intr.save(args.out)
     print(f"used {len(used)}/{len(paths)} images, RMS reprojection error {rms:.3f}px -> {args.out}")
     if rms > 1.0:
@@ -134,6 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p.add_argument("-v", "--verbose", action="count", default=0, help="-v info, -vv debug")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("demo", help="run on a synthetic scene")
@@ -156,7 +165,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     ci = sub.add_parser("calibrate-intrinsics")
     ci.add_argument("--images", nargs="+", required=True, help="image paths or glob patterns")
-    ci.add_argument("--pattern", default="9x6", help="inner corners, COLSxROWS")
+    ci.add_argument("--board", choices=["checkerboard", "charuco"], default="checkerboard")
+    ci.add_argument(
+        "--pattern",
+        default="9x6",
+        help="checkerboard: inner corners COLSxROWS; charuco: squares COLSxROWS",
+    )
+    ci.add_argument("--marker-size", type=float, help="ChArUco marker edge in metres")
+    ci.add_argument("--dictionary", default="DICT_5X5_100", help="ChArUco ArUco dictionary")
     ci.add_argument("--square-size", type=float, required=True, help="square edge in metres")
     ci.add_argument("--out", required=True)
     ci.set_defaults(func=_cmd_cal_intrinsics)
@@ -183,6 +199,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=(logging.WARNING, logging.INFO, logging.DEBUG)[min(args.verbose, 2)],
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
     return int(args.func(args) or 0)
 
 
