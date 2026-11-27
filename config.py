@@ -1,0 +1,178 @@
+"""Typed pipeline configuration, loadable from YAML.
+
+Every tunable called out in the MVP spec lives here with the spec's default, so
+nothing is hard-coded inside the stages.  Unknown keys raise, so typos in a YAML
+file fail loudly instead of silently using defaults.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import typing
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass
+class PoseConfig:
+    """Stage 3, Stream A: yolov8m-pose + BoT-SORT/ByteTrack."""
+
+    weights: str = "yolov8m-pose.pt"
+    tracker: str = "botsort.yaml"  # or "bytetrack.yaml"
+    imgsz: int = 640
+    person_conf_min: float = 0.25
+    keypoint_conf_min: float = 0.5  # spec: purge keypoints below 0.5
+    device: str | None = None
+
+
+@dataclass
+class EquipmentConfig:
+    """Stage 3, Stream B: dedicated high-resolution YOLOv8 (optionally SAHI-tiled)."""
+
+    weights: str = "yolov8s.pt"  # swap for a fine-tuned checkpoint for non-COCO gear
+    imgsz: int = 1280
+    conf_min: float = 0.15  # small objects score low; tune per sport
+    labels: list[str] = field(
+        default_factory=lambda: [
+            "sports ball",
+            "tennis racket",
+            "baseball bat",
+            "skateboard",
+            "surfboard",
+            "skis",
+        ]
+    )
+    use_sahi: bool = False
+    sahi_slice_size: int = 640
+    sahi_overlap_ratio: float = 0.2
+    device: str | None = None
+
+
+@dataclass
+class SyncConfig:
+    """Stage 1: temporal alignment onto one reference timeline."""
+
+    target_fps: float | None = None  # None = use the first camera's fps
+
+
+@dataclass
+class FusionConfig:
+    """Stage 4: cross-camera association + triangulation."""
+
+    epipolar_max_dist_m: float = 0.5  # spec: ray intersection distance < 0.5 m
+    min_common_keypoints: int = 4
+    min_views: int = 2
+    kp_conf_min: float = 0.5
+    reid_weight: float = 0.25  # weight of appearance distance vs. geometric distance
+    reproj_outlier_px: float = 8.0  # drop a view whose reprojection error exceeds this
+    equipment_epipolar_max_dist_m: float = 0.5
+    # Global-ID persistence
+    id_vote_dist_m: float = 0.4  # a local-track-ID vote is rejected if the 3D jump exceeds this
+    id_match_dist_m: float = 0.75  # base spatial gate for re-attaching an ID
+    id_max_speed_mps: float = 8.0  # gate grows with time since the ID was last seen
+    id_max_age_s: float = 2.0
+
+
+@dataclass
+class FilterConfig:
+    """Stage 4: jitter suppression."""
+
+    # One-Euro on 3D skeleton keypoints. NOTE: ``beta`` is in 1/(signal units per second).
+    # The paper's pixel-space values (~0.007) cause large lag on signals in *metres*, where
+    # speeds are ~100x smaller.  These defaults are a starting point from a sweep on the
+    # synthetic scene (see README "Tuning"): higher beta = less lag on clean detections, but
+    # jitter leaks into velocities when detector noise is high.  Re-tune on real footage.
+    one_euro_min_cutoff: float = 1.0
+    one_euro_beta: float = 5.0
+    one_euro_d_cutoff: float = 1.0
+    one_euro_reset_s: float = 0.5
+    # Kalman on equipment
+    kalman_accel_noise_mps2: float = 30.0
+    kalman_meas_noise_m: float = 0.05
+    tracker_gate_m: float = 1.5
+    max_gap_frames: int = 5  # spec: bridge 2-5 frame detection gaps
+    confirm_hits: int = 2
+
+
+@dataclass
+class KinematicsConfig:
+    max_gap_s: float = 0.25  # no derivatives across longer gaps
+
+
+@dataclass
+class InteractionConfig:
+    """Stage 5: player-to-equipment association (sport-specific; tune per sport)."""
+
+    possession_radius_m: float = 0.30
+    possession_min_frames: int = 3
+    release_hysteresis: float = 1.5
+    release_min_speed_mps: float = 3.0
+    strike_radius_m: float = 1.0
+    strike_delta_v_mps: float = 5.0
+    strike_lookback_frames: int = 2
+    strike_cooldown_s: float = 0.2
+
+
+@dataclass
+class ExportConfig:
+    formats: list[str] = field(default_factory=lambda: ["json", "csv"])
+    overlays: bool = True  # multi-view 2D debug videos
+    viewer: str = "none"  # "none" | "rerun"
+    rerun_spawn: bool = False  # open the viewer window (needs a display)
+
+
+@dataclass
+class Config:
+    pose: PoseConfig = field(default_factory=PoseConfig)
+    equipment: EquipmentConfig = field(default_factory=EquipmentConfig)
+    sync: SyncConfig = field(default_factory=SyncConfig)
+    fusion: FusionConfig = field(default_factory=FusionConfig)
+    filtering: FilterConfig = field(default_factory=FilterConfig)
+    kinematics: KinematicsConfig = field(default_factory=KinematicsConfig)
+    interactions: InteractionConfig = field(default_factory=InteractionConfig)
+    export: ExportConfig = field(default_factory=ExportConfig)
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+def _build(cls: type, data: Mapping[str, Any] | None, where: str) -> Any:
+    data = {} if data is None else data
+    if not isinstance(data, Mapping):
+        raise ConfigError(f"{where}: expected a mapping, got {type(data).__name__}")
+    known = {f.name for f in dataclasses.fields(cls)}
+    unknown = sorted(set(data) - known)
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {unknown}; valid keys are {sorted(known)}")
+    hints = typing.get_type_hints(cls)
+    kwargs = {
+        key: _build(hints[key], value, f"{where}.{key}")
+        if dataclasses.is_dataclass(hints[key])
+        else value
+        for key, value in data.items()
+    }
+    return cls(**kwargs)
+
+
+def config_from_dict(data: Mapping[str, Any] | None) -> Config:
+    return _build(Config, data, "config")
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    """Load a YAML config; ``None`` returns the spec defaults."""
+    if path is None:
+        return Config()
+    with open(path, encoding="utf-8") as fh:
+        return config_from_dict(yaml.safe_load(fh))
+
+
+def dump_config(cfg: Config) -> str:
+    return yaml.safe_dump(cfg.to_dict(), sort_keys=False)

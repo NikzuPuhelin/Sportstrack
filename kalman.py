@@ -1,0 +1,54 @@
+"""Stage 4: constant-velocity 3D Kalman filter for equipment trajectories.
+
+State ``[x, y, z, vx, vy, vz]`` with white-noise acceleration.  ``predict`` alone bridges short
+detection gaps (spec: 2-5 frames) - essential for blurred, fast projectiles.
+
+Implemented directly in numpy (about 40 lines) rather than via ``filterpy``: the maths is
+standard, and it avoids an unmaintained dependency.  Gravity is deliberately not modelled so the
+same filter serves balls, rackets and sticks; add a ballistic control input for ball-only
+tracking if you want tighter gap-bridging.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+
+class ConstantVelocityKalman3D:
+    def __init__(
+        self,
+        z0: np.ndarray,
+        accel_noise_mps2: float = 30.0,
+        meas_noise_m: float = 0.05,
+        init_vel_std_mps: float = 10.0,
+    ):
+        self.q = float(accel_noise_mps2) ** 2
+        self.R = np.eye(3) * float(meas_noise_m) ** 2
+        self.x = np.concatenate([np.asarray(z0, dtype=float).reshape(3), np.zeros(3)])
+        self.P = np.diag([meas_noise_m**2] * 3 + [init_vel_std_mps**2] * 3)
+
+    def predict(self, dt: float) -> None:
+        if dt <= 0:
+            return
+        F = np.eye(6)
+        F[:3, 3:] = np.eye(3) * dt
+        I3 = np.eye(3)
+        Q = self.q * np.block([[I3 * dt**4 / 4, I3 * dt**3 / 2], [I3 * dt**3 / 2, I3 * dt**2]])
+        self.x = F @ self.x
+        self.P = F @ self.P @ F.T + Q
+
+    def update(self, z: np.ndarray) -> None:
+        H = np.hstack([np.eye(3), np.zeros((3, 3))])
+        S = H @ self.P @ H.T + self.R
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ (np.asarray(z, dtype=float).reshape(3) - H @ self.x)
+        I_KH = np.eye(6) - K @ H
+        self.P = I_KH @ self.P @ I_KH.T + K @ self.R @ K.T  # Joseph form, stays symmetric PSD
+
+    @property
+    def position(self) -> np.ndarray:
+        return self.x[:3].copy()
+
+    @property
+    def velocity(self) -> np.ndarray:
+        return self.x[3:].copy()
