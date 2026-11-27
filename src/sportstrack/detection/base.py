@@ -29,3 +29,10 @@ class AppearanceEncoder(Protocol):
     """Appearance feature for cross-camera Re-ID. Return ``None`` if the crop is unusable."""
 
     def embed(self, image: np.ndarray, bbox_xyxy: np.ndarray) -> np.ndarray | None: ...
+
+
+class NullEquipmentDetector:
+    """Detects nothing.  Use it to run pose-only tracking (e.g. for speed on weak hardware)."""
+
+    def detect(self, frame: CameraFrame) -> list[EquipmentDetection2D]:
+        return []

@@ -80,37 +80,53 @@ def event_to_dict(e: InteractionEvent) -> dict[str, Any]:
     )
 
 
-def frame_to_dict(r: FrameResult) -> dict[str, Any]:
+def frame_to_dict(r: FrameResult, *, extended: bool = False) -> dict[str, Any]:
+    """JSON-ready frame record.
+
+    ``extended`` adds what is needed to rebuild a :class:`FrameResult` losslessly from a log
+    (per-keypoint velocity vectors, reprojection errors, equipment scores).
+    """
+    players = [
+        {
+            "global_id": p.global_id,
+            "root_xyz": p.root,
+            "keypoints_xyz": p.keypoints,
+            "keypoint_confidence": p.confidence,
+            "n_views": p.n_views,
+            "joint_angles_deg": p.joint_angles_deg,
+            "joint_angular_velocity_dps": p.joint_angular_velocity_dps,
+            "keypoint_speed_mps": p.keypoint_speed_mps(),
+            "root_speed_mps": p.root_speed_mps,
+            "source_tracks": p.source_tracks,
+            **(
+                {
+                    "keypoint_velocity_mps": p.keypoint_velocity_mps,
+                    "reprojection_error_px": p.reproj_error_px,
+                }
+                if extended
+                else {}
+            ),
+        }
+        for p in r.players
+    ]
+    equipment = [
+        {
+            "track_id": e.track_id,
+            "label": e.label,
+            "xyz": e.position,
+            "velocity_mps": e.velocity,
+            "speed_mps": e.speed_mps,
+            "observed": e.observed,
+            **({"score": e.score} if extended else {}),
+        }
+        for e in r.equipment
+    ]
     return to_jsonable(
         {
             "frame_index": r.frame_index,
             "timestamp_s": r.timestamp,
-            "players": [
-                {
-                    "global_id": p.global_id,
-                    "root_xyz": p.root,
-                    "keypoints_xyz": p.keypoints,
-                    "keypoint_confidence": p.confidence,
-                    "n_views": p.n_views,
-                    "joint_angles_deg": p.joint_angles_deg,
-                    "joint_angular_velocity_dps": p.joint_angular_velocity_dps,
-                    "keypoint_speed_mps": p.keypoint_speed_mps(),
-                    "root_speed_mps": p.root_speed_mps,
-                    "source_tracks": p.source_tracks,
-                }
-                for p in r.players
-            ],
-            "equipment": [
-                {
-                    "track_id": e.track_id,
-                    "label": e.label,
-                    "xyz": e.position,
-                    "velocity_mps": e.velocity,
-                    "speed_mps": e.speed_mps,
-                    "observed": e.observed,
-                }
-                for e in r.equipment
-            ],
+            "players": players,
+            "equipment": equipment,
             "events": [event_to_dict(e) for e in r.events],
         }
     )

@@ -80,6 +80,117 @@ inference device defaults to CUDA, then Apple MPS, then CPU.
 `run` refuses to start if a video's resolution differs from its calibration's `image_size` — a
 silent, very common source of garbage 3D.
 
+## Live capture (Linux)
+
+Track on cameras that are plugged in *right now*: the tracking is drawn over the live picture, the
+picture can be recorded, and every tracked frame is written to a text file you can read later.
+
+```bash
+sportstrack devices --probe                     # which cameras does Linux see? (/dev/video*)
+sportstrack live --demo                         # virtual cameras - no hardware, no models needed
+sportstrack live                                # every connected camera, 2D tracking
+sportstrack live --rig configs/live_rig.yaml    # calibrated rig -> 3D tracking (Global IDs, m/s)
+sportstrack live --record --record-raw          # also record the annotated view + raw streams
+```
+
+`live` with real cameras needs the detection models (`pip install -e ".[models]"`); `--demo` does not.
+Stop with `Ctrl+C` (or `q` in the window): recordings and the log are finalised properly.
+
+| You give | Mode | You get |
+|---|---|---|
+| nothing / `--devices /dev/video0 /dev/video2` | **2D** | per camera: pose + equipment boxes, camera-local track IDs, pixel coordinates, image-plane joint angles |
+| `--rig rig.yaml` with a calibration for **every** camera (>= 2) | **3D** | Global player IDs, 3D skeletons in metres, velocities in m/s, joint angles, equipment tracks, strike / release / possession events |
+
+A rig file (`configs/live_rig.example.yaml`) maps each camera id to a `device` (`/dev/videoN`, a
+number, an `rtsp://` URL or a video file) and, for 3D, to its calibration JSON. For 3D the camera
+is opened at the calibration's resolution, and a session refuses to start if a camera delivers
+another size (a silent source of garbage 3D).
+
+**What you see.** All cameras are tiled into one picture with the tracking on top (in 3D mode the
+reprojected skeletons coloured by Global ID, so an ID swap is a visible colour flip) and a status
+bar (time, fps, cameras online, players, events). A camera that drops out shows "no signal" and
+is re-opened automatically while the others keep running.
+
+* `--display window` - desktop window (`q`/`Esc` quit, `r` start/stop recording). Needs a desktop
+  session and OpenCV with GUI support: replace `opencv-python-headless` by `opencv-python`.
+* `--display http` - MJPEG stream plus a small control page, `http://localhost:8080/` (`--port`),
+  so it also works headless / over SSH port-forwarding. It binds to localhost and has **no
+  authentication**: use `--host 0.0.0.0` only on a network you trust.
+* `--display auto` (default) - window if possible, otherwise the browser stream. `none` - neither.
+
+**Recording.** `--record` records exactly what you see to `overlay_001.mp4` (a constant frame rate
+written from the real capture timestamps, so the video's duration equals wall-clock time even when
+the tracker only manages 12 fps). `--record-raw` additionally writes each camera's untouched stream
+(`raw_<cam>_001.avi`) with `raw_<cam>_001.timestamps.txt`, one line per frame with its exact time
+on the session timeline, for re-processing offline. Recording can be switched on and off while
+running (window key `r`, or the **Record** button on the web page); each take is a new numbered file.
+
+**The text log.** Each session gets its own folder, `out/live/<YYYYmmdd_HHMMSS>/`:
+
+```
+tracking.jsonl     every tracked frame, one JSON object per line, appended and flushed as it happens
+config.yaml        the tracking parameters (the complete pipeline configuration) in plain text
+summary.json       frames, fps, per-stage timings, per-camera capture stats, recorded files
+overlay_001.mp4    annotated recording (if recording)       players.csv ...   with --csv (3D)
+```
+
+`tracking.jsonl` is plain text and crash-safe: line 1 is a header holding the tracking
+parameters (configuration, cameras and their calibrations, units, keypoint / joint names), each
+following line is a frame, and a final `end` line exists only if the session closed cleanly (a
+killed session still leaves a fully readable file). Times are seconds since the session started,
+the same timeline as the raw recordings' timestamp files. In 3D a frame holds, per player:
+Global ID, 17 keypoints in metres, per-keypoint confidence / views / reprojection error / velocity,
+joint angles and angular velocities, root speed; per equipment track: position, velocity, whether
+it was observed or predicted; plus events. Read it later with the CLI:
+
+```bash
+sportstrack log info out/live/20261127_160742/tracking.jsonl --config   # summary + parameters
+sportstrack log show out/live/.../tracking.jsonl --frame 120 --player 1  # readable dump
+sportstrack log csv  out/live/.../tracking.jsonl --out tables/           # players.csv, ...
+```
+
+or from Python / the shell:
+
+```python
+from sportstrack.export import TrackingLog
+
+log = TrackingLog("out/live/20261127_160742/tracking.jsonl")
+print(log.config["fusion"]["epipolar_max_dist_m"])        # the parameters it ran with
+for frame in log.frames():                                 # 3D logs -> FrameResult objects
+    for p in frame.players:                                # (2D logs: log.frames2d())
+        print(frame.timestamp, p.global_id, p.root, p.joint_angles_deg["left_knee"])
+```
+
+```bash
+jq -c 'select(.type=="frame") | {t: .timestamp_s, players: [.players[] | {id: .global_id, v: .root_speed_mps}]}' tracking.jsonl
+```
+
+**Synchronisation.** Free-running USB cameras are not genlocked. For every output set the session
+takes the newest instant that *every* online camera has already reached, picks each camera's
+buffered frame nearest to it, and reports the leftover offset as the sub-frame residual, which the
+pipeline uses to move each camera's 2D detections exactly onto that instant before triangulating
+(the same code path as offline files). A tracker slower than the cameras always receives the newest
+frames, so latency stays bounded instead of growing. Frames are timestamped when they arrive in
+software, so there is up to one frame period of unknown capture latency per camera; if a camera is
+known to deliver late, set `latency_s` for it in the rig. `--workers N` runs the cameras' detectors
+concurrently, which usually matters with 3-4 cameras.
+
+**Practical notes.**
+
+* `sportstrack devices` shows nodes only if you may open them; if it reports permission errors, add
+  yourself to the `video` group (`sudo usermod -aG video $USER`, then log in again).
+* Several UVC webcams share USB bandwidth: use MJPG (the default), lower the resolution/fps, or
+  spread cameras over different USB controllers. `--width/--height/--capture-fps/--fourcc` request
+  a mode for uncalibrated cameras.
+* For speed use a smaller model (`--pose-model yolov8n-pose.pt`) or `--no-equipment`.
+
+**Verification status.** Tested with virtual cameras and with video files standing in for cameras
+(they run through the *same* capture threads, synchronisation, overlay, recording and logging
+code), including recording, the browser stream, restarts of dead cameras, crashes mid-log and
+round-tripping the log. **Not verified here:** real V4L2 hardware (no camera was available), the
+desktop window on a real display, and the YOLO models on live frames. Expect small fixes on first
+contact with your particular cameras.
+
 ## Layout
 
 ```
@@ -94,7 +205,10 @@ src/sportstrack/
   export/       schema, json_export (streaming), csv_export
   viz/          overlay2d (reprojection overlays), viewer3d (Rerun)
   bench/        timing (per-stage ms, FPS), metrics (MPJPE, ID switches)
-configs/        default.yaml (spec values), rig.example.yaml, field_landmarks.tennis.example.json
+  live/         devices (V4L2 discovery), capture (threads, ring buffers, reconnect), source (multi-camera sync),
+                session (3D / 2D live pipelines), display (window, MJPEG), record (overlay + raw), rig, virtual (demo)
+  export/tracklog.py   JSON Lines tracking log: writer + reader
+configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
 ```
 
@@ -126,8 +240,9 @@ Swapping YOLO for another model, a TensorRT engine or a different viewer touches
 | Interactive 3D viewport | `viz/viewer3d.py` (Rerun) | Implemented; Open3D not implemented |
 | Benchmarking (FPS, 3D accuracy, ID stability) | `bench/`, `summary.json`, `SyntheticScorer` | Hooks only; needs real ground truth |
 
-Excluded from the MVP, as in the spec: custom model training, live RTMP/RTSP, markerless
-auto-calibration, cloud/Web UI/auth.
+Excluded from the MVP, as in the spec: custom model training, RTMP ingest, markerless
+auto-calibration, cloud / web product / auth. (Live capture from locally connected cameras is
+supported - see above; the browser stream is a local viewer with no authentication.)
 
 ## Verification status — read this before trusting numbers
 

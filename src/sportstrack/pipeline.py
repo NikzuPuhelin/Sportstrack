@@ -10,9 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TypeVar
 
 import numpy as np
 
@@ -21,6 +19,7 @@ from .calibration import CameraModel
 from .config import Config
 from .detection.base import AppearanceEncoder, EquipmentDetector, PoseTracker
 from .export import Exporter, build_exporters, build_metadata
+from .fanout import CameraFailureError, CameraFanout  # noqa: F401 - re-exported for callers
 from .filtering import EquipmentTracker3D, SkeletonSmoother
 from .fusion import EquipmentFuser, PlayerFuser
 from .ingest.subframe import SubFrameCorrector
@@ -29,11 +28,6 @@ from .types import CameraFrame, FrameResult, FrameSource, SyncedFrameSet
 from .viz import NullViewer, OverlayWriter, Viewer3D, make_viewer
 
 logger = logging.getLogger(__name__)
-T = TypeVar("T")
-
-
-class CameraFailureError(RuntimeError):
-    """A camera's detector failed too many frames in a row; the run cannot continue sensibly."""
 
 
 class TrackingPipeline:
@@ -76,48 +70,7 @@ class TrackingPipeline:
             if cfg.sync.subframe_interpolation
             else None
         )
-        self._failures: dict[tuple[str, str], int] = {}
-        self._pool = (
-            ThreadPoolExecutor(max_workers=cfg.runtime.workers, thread_name_prefix="cam")
-            if cfg.runtime.workers > 1
-            else None
-        )
-
-    # ------ per-camera fan-out
-    def _per_camera(
-        self,
-        stage: str,
-        frames: Mapping[str, CameraFrame],
-        fn: Callable[[str, CameraFrame], list[T]],
-    ) -> dict[str, list[T]]:
-        """Run ``fn`` for every camera (concurrently if configured) with fault isolation.
-
-        One camera raising - a corrupt frame, a CUDA hiccup - yields no detections from that
-        camera for the frame instead of killing the whole recording.  Only a camera that fails
-        ``runtime.max_camera_failures`` frames *in a row* aborts the run.
-        """
-
-        def guarded(cid: str, frame: CameraFrame) -> list[T]:
-            key = (stage, cid)
-            try:
-                out = fn(cid, frame)
-            except Exception as exc:
-                n = self._failures[key] = self._failures.get(key, 0) + 1
-                logger.warning(
-                    "%s/%s failed on frame %d (%d in a row): %r", stage, cid, frame.index, n, exc
-                )
-                if n >= self.cfg.runtime.max_camera_failures:
-                    raise CameraFailureError(
-                        f"{stage}/{cid} failed {n} consecutive frames; last error: {exc!r}"
-                    ) from exc
-                return []
-            self._failures[key] = 0
-            return out
-
-        if self._pool is None:
-            return {cid: guarded(cid, f) for cid, f in frames.items()}
-        futures = {cid: self._pool.submit(guarded, cid, f) for cid, f in frames.items()}
-        return {cid: fut.result() for cid, fut in futures.items()}
+        self.fanout = CameraFanout(cfg.runtime.workers, cfg.runtime.max_camera_failures)
 
     # ------------------------------------------------------------------ one synchronised instant
     def process(self, synced: SyncedFrameSet) -> FrameResult:
@@ -132,9 +85,9 @@ class TrackingPipeline:
             return dets
 
         with timer.stage("3a_pose"):
-            people = self._per_camera("pose", synced.frames, pose_and_embed)
+            people = self.fanout.run("pose", synced.frames, pose_and_embed)
         with timer.stage("3b_equipment"):
-            equip2d = self._per_camera(
+            equip2d = self.fanout.run(
                 "equipment", synced.frames, lambda cid, f: self.equipment_detectors[cid].detect(f)
             )
 
@@ -222,8 +175,7 @@ class TrackingPipeline:
         )
 
     def close(self) -> None:
-        if self._pool is not None:
-            self._pool.shutdown(wait=True)
+        self.fanout.close()
         for closer in (self.source.close, self.exporter.close, self.viewer.close,
                        self.overlay.close if self.overlay else lambda: None):  # fmt: skip
             closer()

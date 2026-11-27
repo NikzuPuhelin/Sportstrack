@@ -8,6 +8,16 @@ from ..types import FrameResult
 from .csv_export import CsvExporter
 from .json_export import JsonExporter
 from .schema import SCHEMA_VERSION, build_metadata, frame_to_dict, to_jsonable
+from .tracklog import (
+    LOG_FORMAT,
+    LOG_VERSION,
+    JsonlExporter,
+    LogFormatError,
+    TrackingLog,
+    frame2d_from_dict,
+    frame2d_to_dict,
+    frame_from_dict,
+)
 
 
 class Exporter(Protocol):
@@ -42,19 +52,31 @@ def build_exporters(
             exporters.append(JsonExporter(out / "tracking.json", metadata))
         elif fmt == "csv":
             exporters.append(CsvExporter(out))
+        elif fmt == "jsonl":
+            exporters.append(JsonlExporter(out / "tracking.jsonl", metadata))
         else:
-            raise ValueError(f"unknown export format {fmt!r}; expected 'json' and/or 'csv'")
+            raise ValueError(
+                f"unknown export format {fmt!r}; expected 'json', 'csv' and/or 'jsonl'"
+            )
     return MultiExporter(exporters)
 
 
 __all__ = [
+    "LOG_FORMAT",
+    "LOG_VERSION",
     "SCHEMA_VERSION",
     "CsvExporter",
     "Exporter",
     "JsonExporter",
+    "JsonlExporter",
+    "LogFormatError",
     "MultiExporter",
+    "TrackingLog",
     "build_exporters",
     "build_metadata",
+    "frame2d_from_dict",
+    "frame2d_to_dict",
+    "frame_from_dict",
     "frame_to_dict",
     "to_jsonable",
 ]

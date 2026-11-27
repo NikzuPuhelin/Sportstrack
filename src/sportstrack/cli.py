@@ -6,6 +6,9 @@ calibrate-intrinsics checkerboard images -> camera intrinsics JSON
 calibrate-extrinsics intrinsics + surveyed landmarks + clicked pixels -> full camera JSON
 sync-offsets         flash / clap detection -> sync_offset_s values for the rig file
 init-config          write the default (spec) configuration as YAML
+devices              list the video capture devices (webcams, capture cards) connected to this Linux box
+live                 track on live cameras: overlay on screen / in a browser, record, write a text log
+log                  read a tracking log written by `live` (info | show | csv)
 """
 
 from __future__ import annotations
@@ -136,6 +139,212 @@ def _cmd_init_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_devices(args: argparse.Namespace) -> int:
+    from .live import CaptureSettings, SourceSpec, list_capture_devices, probe_source
+
+    devices = list_capture_devices(include_unusable=args.all)
+    if args.json:
+        print(json.dumps([d.to_dict() for d in devices], indent=2))
+        return 0 if devices else 1
+    if not devices:
+        hidden = list_capture_devices(include_unusable=True)
+        if any(d.error for d in hidden):
+            print("Video devices exist but cannot be opened:", file=sys.stderr)
+            for d in hidden:
+                print(f"  {d.path}: {d.error}", file=sys.stderr)
+        else:
+            print("No video capture devices found (nothing under /dev/video*).", file=sys.stderr)
+        return 1
+    print(f"{'DEVICE':<14}{'NAME':<34}{'DRIVER':<12}{'BUS':<24}STATUS")
+    for d in devices:
+        status = d.error or ("capture" if d.can_capture else "not a capture node")
+        if args.probe and d.can_capture:
+            r = probe_source(
+                SourceSpec(d.path, True), CaptureSettings(width=0, height=0, fps=0, fourcc="")
+            )
+            status = (
+                f"OK {r.size[0]}x{r.size[1]} @ {r.fps_measured:.1f} fps"
+                if r.ok
+                else f"FAILED: {r.error}"
+            )
+        print(f"{d.path:<14}{d.name[:32]:<34}{d.driver:<12}{d.bus_info[:22]:<24}{status}")
+    capture = [d.path for d in devices if d.can_capture]
+    if capture:
+        print(f"\nTrack on them:  sportstrack live --devices {' '.join(capture)}")
+    return 0
+
+
+def _apply_live_overrides(cfg, args: argparse.Namespace) -> None:
+    live = cfg.live
+    for attr, key in (
+        ("display", "display"),
+        ("host", "http_host"),
+        ("port", "http_port"),
+        ("fps", "target_fps"),
+        ("width", "capture_width"),
+        ("height", "capture_height"),
+        ("capture_fps", "capture_fps"),
+        ("fourcc", "fourcc"),
+        ("codec", "overlay_codec"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            setattr(live, key, value)
+    if args.record:
+        live.record_overlay = True
+    if args.record_raw:
+        live.record_raw = True
+    if args.workers is not None:
+        cfg.runtime.workers = args.workers
+    if args.pose_model:
+        cfg.pose.weights = args.pose_model
+    if args.equipment_model:
+        cfg.equipment.weights = args.equipment_model
+
+
+def _cmd_live(args: argparse.Namespace) -> int:
+    from .config import ConfigError, validate_config
+    from .live import LiveOptions, LiveSession, LiveStartError
+
+    try:
+        cfg = load_config(args.config)
+        _apply_live_overrides(cfg, args)
+        validate_config(cfg)
+    except (ConfigError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    opts = LiveOptions(
+        out_dir=args.out,
+        timestamped=not args.no_subdir,
+        rig=args.rig,
+        devices=args.devices or [],
+        demo=args.demo,
+        demo_cameras=args.demo_cameras,
+        demo_players=args.demo_players,
+        mode=args.mode,
+        duration_s=args.duration,
+        max_frames=args.max_frames,
+        equipment=not args.no_equipment,
+        csv=args.csv,
+        announce=print,
+    )
+    try:
+        summary = LiveSession(cfg, opts).run()
+    except LiveStartError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"done: {summary.frames} frames in {summary.wall_s:.1f}s ({summary.fps:.1f} fps average)")
+    return 0
+
+
+def _fmt3(v) -> str:
+    return "(" + ", ".join("  n/a " if x is None else f"{x:6.2f}" for x in v) + ")"
+
+
+def _show_frame(rec: dict, player: int | None, camera: str | None) -> None:
+    print(f"frame {rec['frame_index']}  t={rec['timestamp_s']:.3f} s")
+    if rec["type"] == "frame":
+        for p in rec["players"]:
+            if player is not None and p["global_id"] != player:
+                continue
+            speed = p.get("root_speed_mps")
+            print(
+                f"  player {p['global_id']}  root={_fmt3(p['root_xyz'] or [None] * 3)} m"
+                f"  speed={'n/a' if speed is None else f'{speed:.2f}'} m/s"
+                f"  views(max)={max(p['n_views'] or [0])}"
+            )
+            angles = {k: v for k, v in p["joint_angles_deg"].items() if v is not None}
+            if angles:
+                print("     angles: " + "  ".join(f"{k}={v:.0f}" for k, v in angles.items()))
+        for e in rec["equipment"]:
+            state = "" if e["observed"] else "  [predicted]"
+            print(
+                f"  {e['label']} #{e['track_id']}  pos={_fmt3(e['xyz'])} m"
+                f"  speed={e['speed_mps']:.2f} m/s{state}"
+            )
+        for ev in rec["events"]:
+            print(
+                f"  EVENT {ev['type']}: player {ev['player_id']} / object {ev['equipment_id']}"
+                f" ({ev['keypoint']}, {ev['distance_m']} m)"
+            )
+    else:
+        for cid, obs in rec["cameras"].items():
+            if camera is not None and cid != camera:
+                continue
+            print(f"  camera {cid}: {len(obs['people'])} people, {len(obs['equipment'])} objects")
+            for p in obs["people"]:
+                x1, y1, x2, y2 = p["bbox_xyxy"]
+                angles = {k: v for k, v in p["joint_angles_deg_2d"].items() if v is not None}
+                print(
+                    f"    track {p['local_track_id']}  score={p['score']:.2f}"
+                    f"  bbox=({x1:.0f},{y1:.0f})-({x2:.0f},{y2:.0f})"
+                )
+                if angles:
+                    print(
+                        "       2D angles: " + "  ".join(f"{k}={v:.0f}" for k, v in angles.items())
+                    )
+            for e in obs["equipment"]:
+                print(f"    {e['label']} score={e['score']:.2f} center={e['center_xy']}")
+
+
+def _cmd_log(args: argparse.Namespace) -> int:
+    from .export import LogFormatError, TrackingLog
+
+    try:
+        log = TrackingLog(args.file)
+    except LogFormatError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.action == "info":
+        meta = log.metadata
+        print(f"file        {log.path}")
+        print(f"mode        {log.mode.upper()}")
+        print(f"started     {meta.get('created_utc', '?')}")
+        print(f"cameras     {', '.join(log.camera_ids)}")
+        for cid, info in log.cameras.items():
+            print(f"              {cid}: {info.get('device', '')}")
+        info = log.summary()
+        print(f"frames      {info['frames']}  ({info['duration_s']} s)")
+        if log.mode == "3d":
+            print(f"players     {info['unique_player_ids']}")
+            print(f"objects     {info['unique_equipment_tracks']}")
+            print(f"events      {info['events'] or 'none'}")
+        else:
+            print(f"people      {info['people_detections_per_camera']} (detections per camera)")
+        print(
+            f"finished    {'cleanly' if info['closed_cleanly'] else 'NO - session was interrupted'}"
+        )
+        if info["corrupt_lines"]:
+            print(f"warning     {info['corrupt_lines']} unreadable line(s) skipped")
+        if args.config:
+            print("\ntracking parameters (config):")
+            print(yaml.safe_dump(log.config, sort_keys=False))
+        return 0
+    if args.action == "show":
+        shown = 0
+        for rec in log.raw_frames():
+            fi = rec["frame_index"]
+            if args.frame is not None and fi != args.frame:
+                continue
+            if args.start is not None and fi < args.start:
+                continue
+            if args.end is not None and fi > args.end:
+                break
+            _show_frame(rec, args.player, args.camera)
+            shown += 1
+            if args.limit and shown >= args.limit:
+                break
+        if not shown:
+            print("no matching frames", file=sys.stderr)
+            return 1
+        return 0
+    if args.action == "csv":
+        for path in log.to_csv(args.out):
+            print(f"wrote {path}")
+        return 0
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sportstrack",
@@ -194,6 +403,91 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("init-config")
     c.add_argument("--out")
     c.set_defaults(func=_cmd_init_config)
+
+    dv = sub.add_parser("devices", help="list connected video capture devices")
+    dv.add_argument(
+        "--probe", action="store_true", help="open each device and measure resolution / fps"
+    )
+    dv.add_argument("--all", action="store_true", help="also show nodes that cannot capture / open")
+    dv.add_argument("--json", action="store_true")
+    dv.set_defaults(func=_cmd_devices)
+
+    lv = sub.add_parser(
+        "live",
+        help="track on live cameras",
+        description="Track on live cameras: overlay on screen or in a browser, record, write a text log.",
+    )
+    src = lv.add_mutually_exclusive_group()
+    src.add_argument(
+        "--rig", help="live rig YAML: devices + calibrations (see configs/live_rig.example.yaml)"
+    )
+    src.add_argument(
+        "--devices",
+        nargs="+",
+        metavar="DEV",
+        help="cameras: /dev/video0, 2, rtsp://..., clip.mp4 (2D tracking)",
+    )
+    src.add_argument(
+        "--demo",
+        action="store_true",
+        help="virtual cameras + synthetic scene (no hardware or models)",
+    )
+    lv.add_argument("--demo-cameras", type=int, default=4)
+    lv.add_argument("--demo-players", type=int, default=2)
+    lv.add_argument("--mode", choices=["auto", "3d", "2d"], default="auto")
+    lv.add_argument("--config", help="pipeline YAML (see `init-config`)")
+    lv.add_argument(
+        "--out", default="out/live", help="output folder; each session gets its own sub-folder"
+    )
+    lv.add_argument("--no-subdir", action="store_true", help="write straight into --out")
+    lv.add_argument(
+        "--display",
+        choices=["auto", "window", "http", "none"],
+        help="where to show the live picture",
+    )
+    lv.add_argument("--host", help="HTTP stream bind address (default 127.0.0.1)")
+    lv.add_argument("--port", type=int, help="HTTP stream port (default 8080; 0 = any free port)")
+    lv.add_argument(
+        "--record", action="store_true", help="record the annotated picture from the start"
+    )
+    lv.add_argument(
+        "--record-raw",
+        action="store_true",
+        help="also record each camera's raw stream + timestamps",
+    )
+    lv.add_argument("--codec", help="overlay video FOURCC (default mp4v)")
+    lv.add_argument("--csv", action="store_true", help="also write CSV tables (3D mode)")
+    lv.add_argument("--fps", type=float, help="max tracked frames per second")
+    lv.add_argument("--width", type=int, help="requested camera width (uncalibrated cameras)")
+    lv.add_argument("--height", type=int, help="requested camera height (uncalibrated cameras)")
+    lv.add_argument("--capture-fps", type=float, help="requested camera frame rate")
+    lv.add_argument("--fourcc", help="requested camera pixel format (default MJPG)")
+    lv.add_argument("--workers", type=int, help="threads for per-camera inference")
+    lv.add_argument("--pose-model", help="pose weights, e.g. yolov8n-pose.pt for speed")
+    lv.add_argument("--equipment-model", help="equipment detector weights")
+    lv.add_argument("--no-equipment", action="store_true", help="pose only (faster)")
+    lv.add_argument("--duration", type=float, help="stop after this many seconds")
+    lv.add_argument("--max-frames", type=int, help="stop after this many tracked frames")
+    lv.set_defaults(func=_cmd_live)
+
+    lg = sub.add_parser("log", help="read a tracking log written by `live`")
+    lgs = lg.add_subparsers(dest="action", required=True)
+    li = lgs.add_parser("info", help="summarise a log")
+    li.add_argument("file")
+    li.add_argument("--config", action="store_true", help="also print the tracking parameters")
+    ls = lgs.add_parser("show", help="print frames in readable form")
+    ls.add_argument("file")
+    ls.add_argument("--frame", type=int, help="only this frame index")
+    ls.add_argument("--from", dest="start", type=int, help="first frame index")
+    ls.add_argument("--to", dest="end", type=int, help="last frame index")
+    ls.add_argument("--player", type=int, help="only this Global ID (3D logs)")
+    ls.add_argument("--camera", help="only this camera (2D logs)")
+    ls.add_argument("--limit", type=int, default=20, help="max frames to print (0 = all)")
+    lc = lgs.add_parser("csv", help="convert a log to CSV tables")
+    lc.add_argument("file")
+    lc.add_argument("--out", required=True, help="output folder")
+    for sp in (li, ls, lc):
+        sp.set_defaults(func=_cmd_log)
     return p
 
 

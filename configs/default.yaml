@@ -72,3 +72,22 @@ runtime:
   workers: 1
   max_camera_failures: 30
   log_every_frames: 100
+live:
+  capture_width: 1280
+  capture_height: 720
+  capture_fps: 30.0
+  fourcc: MJPG
+  buffer_frames: 8
+  target_fps: 30.0
+  max_skew_s: 0.04
+  stale_after_s: 1.0
+  reconnect_delay_s: 1.0
+  startup_timeout_s: 15.0
+  display: auto
+  http_host: 127.0.0.1
+  http_port: 8080
+  mosaic_tile_width: 640
+  record_overlay: false
+  record_raw: false
+  overlay_codec: mp4v
+  raw_codec: MJPG

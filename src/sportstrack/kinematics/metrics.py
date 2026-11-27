@@ -31,6 +31,22 @@ def compute_joint_angles(keypoints: np.ndarray) -> dict[str, float]:
     }
 
 
+def compute_joint_angles_2d(keypoints_xyc: np.ndarray) -> dict[str, float]:
+    """Image-plane joint angles for one (17, 3) ``x, y, confidence`` detection.
+
+    Only joints whose three keypoints were all detected (confidence > 0) are returned.  These are
+    *projected* angles - they depend on the camera's viewpoint - so they are an approximation of
+    the true 3D angles that :func:`compute_joint_angles` provides for calibrated rigs.
+    """
+    kp = np.asarray(keypoints_xyc, dtype=float)
+    out: dict[str, float] = {}
+    for name, (a, b, c) in JOINT_ANGLES.items():
+        ia, ib, ic = KP[a], KP[b], KP[c]
+        if min(kp[ia, 2], kp[ib, 2], kp[ic, 2]) > 0:
+            out[name] = joint_angle_deg(kp[ia, :2], kp[ib, :2], kp[ic, :2])
+    return out
+
+
 def finite_difference(values: np.ndarray, times: np.ndarray) -> np.ndarray:
     """Offline derivative along axis 0 with central differences (handles uneven timestamps).
 

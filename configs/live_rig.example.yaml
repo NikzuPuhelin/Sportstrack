@@ -1,0 +1,27 @@
+# Live rig for `sportstrack live --rig configs/live_rig.yaml`.
+#
+# 1. Find your cameras:            sportstrack devices --probe
+# 2. Calibrate each one (intrinsics + extrinsics, see the README) -> one JSON per camera.
+# 3. List them here.  Relative paths resolve against this file's directory.
+#
+# With a calibration for EVERY camera (and at least two cameras) tracking is 3D: Global player
+# IDs, metres, velocities, joint angles.  Leave `calibration` out and the session tracks in 2D
+# per camera instead (pixels, per-camera track IDs) - handy for a first test.
+#
+# `device` can be /dev/videoN, a bare number, an rtsp:// URL (IP camera) or a video file.
+# `latency_s` (optional) = fixed delay between exposure and our timestamp, e.g. 0.05 for a
+# camera that is known to deliver frames ~50 ms late.
+cameras:
+  - id: cam1
+    device: /dev/video0
+    calibration: ../data/calibration/cam1.json
+  - id: cam2
+    device: /dev/video2
+    calibration: ../data/calibration/cam2.json
+  - id: cam3
+    device: /dev/video4
+    calibration: ../data/calibration/cam3.json
+    latency_s: 0.0
+  - id: cam4
+    device: /dev/video6
+    calibration: ../data/calibration/cam4.json

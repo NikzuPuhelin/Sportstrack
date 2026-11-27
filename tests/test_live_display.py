@@ -1,0 +1,193 @@
+import json
+import urllib.error
+import urllib.request
+
+import cv2
+import numpy as np
+import pytest
+
+from sportstrack.live import DisplayUnavailable, MjpegServer, WindowSink, compose_mosaic, draw_hud
+from sportstrack.live.display import grid_shape
+
+
+def _img(v=90, size=(640, 360)):
+    return np.full((size[1], size[0], 3), v, np.uint8)
+
+
+@pytest.mark.parametrize(
+    "n, shape",
+    [(1, (1, 1)), (2, (1, 2)), (3, (2, 2)), (4, (2, 2)), (5, (2, 3)), (6, (2, 3)), (9, (3, 3))],
+)
+def test_grid_shapes(n, shape):
+    assert grid_shape(n) == shape
+
+
+def test_grid_needs_tiles():
+    with pytest.raises(ValueError):
+        grid_shape(0)
+
+
+def test_mosaic_layout_aspect_and_no_signal_panel():
+    m = compose_mosaic({"a": _img(200), "b": None, "c": _img(50, (320, 180))}, tile_width=320)
+    assert m.shape == (360, 640, 3)  # 2x2 grid of 320x180 tiles, 16:9 kept
+    assert m[10, 10].mean() == 200 and m[10, 330].mean() < 40  # a, and b's dark placeholder
+    assert m[190, 10].mean() == 50  # c was resized to the tile size
+    assert m[200:, 330:].sum() == 0  # unused 4th slot stays black
+    assert (m[:180, 320:] > 0).any()  # "b: no signal" text was drawn
+
+
+def test_mosaic_without_any_frame_still_renders():
+    m = compose_mosaic({"a": None, "b": None}, tile_width=320)
+    assert m.shape == (180, 640, 3)
+
+
+def test_hud_draws_status_bar_and_record_dot():
+    img = _img(200)
+    out = draw_hud(img, ["12 fps", "players 2"], recording=True)
+    assert out is img
+    assert img[-5:].mean() < 100  # darkened status bar along the bottom
+    assert (img[10:26, -80:-62, 2] > 200).any() and (img[10:26, -80:-62, 0] < 60).any()  # red dot
+    clean = draw_hud(_img(200), [], recording=False)
+    assert clean.mean() == 200
+
+
+# ------------------------------------------------------------------------------- window
+
+
+def test_window_needs_a_desktop(monkeypatch):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    with pytest.raises(DisplayUnavailable, match="--display http"):
+        WindowSink("t", on_quit=lambda: None)
+
+
+def test_window_explains_headless_opencv(monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":0")
+
+    def boom(*a, **k):
+        raise cv2.error("no GUI")
+
+    monkeypatch.setattr(cv2, "namedWindow", boom)
+    with pytest.raises(DisplayUnavailable, match="opencv-python"):
+        WindowSink("t", on_quit=lambda: None)
+
+
+def test_window_keys(monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(cv2, "namedWindow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "imshow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "destroyWindow", lambda *a, **k: None)
+    events = []
+    keys = iter([255, ord("r"), ord("q"), 27])
+    monkeypatch.setattr(cv2, "waitKey", lambda ms: next(keys))
+    w = WindowSink(
+        "t", on_quit=lambda: events.append("quit"), on_toggle_record=lambda: events.append("rec")
+    )
+    for _ in range(4):
+        w.show(_img())
+    w.close()
+    assert events == ["rec", "quit", "quit"]
+
+
+# ------------------------------------------------------------------------------- HTTP stream
+
+
+@pytest.fixture
+def server():
+    state = {"rec": False}
+
+    def set_recording(on):
+        state["rec"] = on
+        return on
+
+    srv = MjpegServer(
+        port=0,
+        quality=70,
+        status=lambda: {"recording": state["rec"], "frames": 3},
+        set_recording=set_recording,
+    )
+    srv.start()
+    srv.state = state
+    yield srv
+    srv.stop()
+
+
+def _get(url, **kw):
+    return urllib.request.urlopen(url, timeout=3, **kw)
+
+
+def test_server_snapshot_status_and_page(server):
+    with pytest.raises(urllib.error.HTTPError) as e:  # nothing published yet
+        _get(server.url + "snapshot.jpg")
+    assert e.value.code == 503
+    server.publish(_img(123))
+    jpeg = _get(server.url + "snapshot.jpg").read()
+    decoded = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    assert decoded.shape == (360, 640, 3) and abs(int(decoded.mean()) - 123) <= 2
+    assert json.loads(_get(server.url + "status.json").read()) == {"recording": False, "frames": 3}
+    page = _get(server.url).read().decode()
+    assert "/stream.mjpg" in page and "sportstrack" in page
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _get(server.url + "nope")
+    assert e.value.code == 404
+
+
+def test_server_streams_multipart_jpegs(server):
+    server.publish(_img(10))
+    resp = _get(server.url + "stream.mjpg")
+    assert resp.headers["Content-Type"].startswith("multipart/x-mixed-replace")
+    chunk = resp.read(4096)
+    assert chunk.startswith(b"--frame\r\nContent-Type: image/jpeg") and b"\xff\xd8" in chunk
+    server.publish(_img(20))  # a second frame follows
+    more = resp.read(4096)
+    assert b"\xff\xd8" in more
+    resp.close()
+
+
+def test_server_recording_control_and_origin_check(server):
+    req = urllib.request.Request(server.url + "record?on=1", method="POST")
+    assert json.loads(_get(req).read()) == {"recording": True} and server.state["rec"]
+    req = urllib.request.Request(server.url + "record?on=0", method="POST")
+    assert json.loads(_get(req).read()) == {"recording": False}
+    # a web page on another origin must not be able to start recordings
+    evil = urllib.request.Request(
+        server.url + "record?on=1", method="POST", headers={"Origin": "http://evil.example"}
+    )
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _get(evil)
+    assert e.value.code == 403 and not server.state["rec"]
+    same = urllib.request.Request(
+        server.url + "record?on=1",
+        method="POST",
+        headers={"Origin": f"http://localhost:{server.port}"},
+    )
+    # the Host header the client sends is "localhost:<port>", so same-origin is accepted
+    assert json.loads(_get(same).read()) == {"recording": True}
+
+
+def test_server_without_recording_hook_rejects_post():
+    srv = MjpegServer(port=0)
+    srv.start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            _get(urllib.request.Request(srv.url + "record", method="POST"))
+        assert e.value.code == 404
+    finally:
+        srv.stop()
+
+
+def test_server_stop_releases_the_port():
+    srv = MjpegServer(port=0)
+    srv.start()
+    port = srv.port
+    srv.stop()
+    again = MjpegServer(port=port)
+    again.start()  # would raise "address already in use" if stop() leaked the socket
+    again.stop()
+
+
+def test_jpeg_is_encoded_once_per_frame(server):
+    server.publish(_img(5))
+    seq, img = server.wait_frame(-1)
+    a = server.jpeg(seq, img)
+    assert server.jpeg(seq, img) is a

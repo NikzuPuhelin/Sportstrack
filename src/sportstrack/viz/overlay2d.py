@@ -17,7 +17,14 @@ import numpy as np
 
 from ..calibration import CameraModel
 from ..skeleton import COCO_EDGES, KP
-from ..types import CameraFrame, Equipment3D, FrameResult, PersonDetection2D, Player3D
+from ..types import (
+    CameraFrame,
+    Equipment3D,
+    EquipmentDetection2D,
+    FrameResult,
+    PersonDetection2D,
+    Player3D,
+)
 
 Color = tuple[int, int, int]
 
@@ -116,6 +123,46 @@ def render_overlay(
             1,
             cv2.LINE_AA,
         )
+    return out
+
+
+def render_overlay_2d(
+    image: np.ndarray,
+    camera_id: str,
+    people: Sequence[PersonDetection2D],
+    equipment: Sequence[EquipmentDetection2D] = (),
+    timestamp: float | None = None,
+) -> np.ndarray:
+    """Tracking drawn straight from one camera's 2D detections (no calibration needed).
+
+    Colours come from the camera-local tracker ID, so a person keeps their colour while the
+    tracker follows them in that view.
+    """
+    out = image.copy()
+    for det in people:
+        color = id_color(det.local_track_id if det.local_track_id >= 0 else 0)
+        pts = np.where((det.keypoints[:, 2:3] > 0), det.keypoints[:, :2], np.nan)
+        draw_skeleton(out, pts, color)
+        x1, y1, x2, y2 = _pt(det.bbox_xyxy[:2]) + _pt(det.bbox_xyxy[2:])
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
+        tag = f"T{det.local_track_id}" if det.local_track_id >= 0 else "T?"
+        cv2.putText(
+            out, f"{tag} {det.score:.2f}", (x1, max(12, y1 - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA,
+        )  # fmt: skip
+    for e in equipment:
+        x1, y1, x2, y2 = _pt(e.bbox_xyxy[:2]) + _pt(e.bbox_xyxy[2:])
+        color = (0, 200, 255)
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        cv2.putText(
+            out, f"{e.label} {e.score:.2f}", (x1, max(12, y1 - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA,
+        )  # fmt: skip
+    if timestamp is not None:
+        cv2.putText(
+            out, f"{camera_id}  t={timestamp:7.3f}s", (8, 20),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA,
+        )  # fmt: skip
     return out
 
 

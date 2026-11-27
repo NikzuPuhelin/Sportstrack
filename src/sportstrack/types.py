@@ -176,3 +176,20 @@ class FrameResult:
     players: list[Player3D] = field(default_factory=list)
     equipment: list[Equipment3D] = field(default_factory=list)
     events: list[InteractionEvent] = field(default_factory=list)
+
+
+@dataclass
+class CameraObservations2D:
+    """One camera's detections for one frame (uncalibrated / single-camera tracking)."""
+
+    people: list[PersonDetection2D] = field(default_factory=list)
+    equipment: list[EquipmentDetection2D] = field(default_factory=list)
+
+
+@dataclass
+class FrameResult2D:
+    """2D-mode counterpart of :class:`FrameResult`: per-camera detections, no 3D fusion."""
+
+    frame_index: int
+    timestamp: float
+    cameras: dict[str, CameraObservations2D] = field(default_factory=dict)

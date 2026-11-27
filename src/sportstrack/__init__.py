@@ -10,6 +10,7 @@ Package layout mirrors the five pipeline stages in the MVP specification:
     kinematics/   Stage 5  joint angles, velocities, player-to-equipment events
     export/       Stage 5  JSON / CSV serialisation
     viz/          Stage 5  2D debug overlays and the 3D viewport
+    live/         Live capture from connected cameras: sync, overlay, recording, text log
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

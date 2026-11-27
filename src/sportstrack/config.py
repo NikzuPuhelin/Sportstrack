@@ -148,6 +148,34 @@ class RuntimeConfig:
 
 
 @dataclass
+class LiveConfig:
+    """Live capture sessions (``sportstrack live``)."""
+
+    # Requested camera mode.  When a camera has a calibration its resolution is used instead.
+    capture_width: int = 1280
+    capture_height: int = 720
+    capture_fps: float = 30.0
+    fourcc: str = "MJPG"  # MJPG keeps several USB cameras within one bus's bandwidth
+    buffer_frames: int = 8  # per-camera ring buffer used to find the frame nearest to a time
+    # Synchronisation of free-running cameras onto one reference instant per output set.
+    target_fps: float = 30.0  # cap on tracked sets per second
+    max_skew_s: float = 0.040  # drop a camera from a set whose nearest frame is further away
+    stale_after_s: float = 1.0  # camera silent for this long counts as offline
+    reconnect_delay_s: float = 1.0
+    startup_timeout_s: float = 15.0  # give up if too few cameras deliver frames within this
+    # Display: "auto" = desktop window if possible, else the browser stream; or window/http/none.
+    display: str = "auto"
+    http_host: str = "127.0.0.1"  # set 0.0.0.0 to watch from another machine (no authentication!)
+    http_port: int = 8080
+    mosaic_tile_width: int = 640
+    # Recording.
+    record_overlay: bool = False  # annotated video of what is displayed
+    record_raw: bool = False  # untouched per-camera video + timestamp files
+    overlay_codec: str = "mp4v"
+    raw_codec: str = "MJPG"
+
+
+@dataclass
 class Config:
     pose: PoseConfig = field(default_factory=PoseConfig)
     equipment: EquipmentConfig = field(default_factory=EquipmentConfig)
@@ -158,6 +186,7 @@ class Config:
     interactions: InteractionConfig = field(default_factory=InteractionConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    live: LiveConfig = field(default_factory=LiveConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -194,9 +223,21 @@ def validate_config(cfg: Config) -> Config:
         (cfg.kinematics.max_gap_s > 0, "kinematics.max_gap_s must be > 0"),
         (cfg.pose.imgsz > 0 and cfg.equipment.imgsz > 0, "imgsz values must be > 0"),
         (cfg.sync.subframe_max_alpha >= 1.0, "sync.subframe_max_alpha must be >= 1"),
+        (cfg.live.target_fps > 0, "live.target_fps must be > 0"),
+        (cfg.live.buffer_frames >= 2, "live.buffer_frames must be >= 2"),
+        (cfg.live.max_skew_s > 0, "live.max_skew_s must be > 0"),
+        (
+            cfg.live.display in {"auto", "window", "http", "none"},
+            "live.display must be auto / window / http / none",
+        ),
+        (0 <= cfg.live.http_port <= 65535, "live.http_port must be in 0..65535"),
+        (cfg.live.mosaic_tile_width >= 64, "live.mosaic_tile_width must be >= 64"),
         (cfg.runtime.workers >= 1, "runtime.workers must be >= 1"),
         (cfg.runtime.max_camera_failures >= 1, "runtime.max_camera_failures must be >= 1"),
-        (set(cfg.export.formats) <= {"json", "csv"}, "export.formats may only list json / csv"),
+        (
+            set(cfg.export.formats) <= {"json", "csv", "jsonl"},
+            "export.formats may only list json / csv / jsonl",
+        ),
         (cfg.export.viewer in {"none", "rerun"}, "export.viewer must be 'none' or 'rerun'"),
     ]
     bad = [msg for ok, msg in checks if not ok]
