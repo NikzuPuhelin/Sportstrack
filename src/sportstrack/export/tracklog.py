@@ -121,6 +121,14 @@ def frame_from_dict(d: Mapping[str, Any]) -> FrameResult:
                     k: _f(v) for k, v in (p.get("joint_angular_velocity_dps") or {}).items()
                 },
                 keypoint_velocity_mps=None if vel is None else _arr(vel, (NUM_KEYPOINTS, 3)),
+                predicted=bool(p.get("predicted", False)),
+                team=None if p.get("team") is None else int(p["team"]),
+                root_filtered=None
+                if p.get("root_filtered_xyz") is None
+                else _arr(p["root_filtered_xyz"], (3,)),
+                root_velocity_mps=None
+                if p.get("root_velocity_mps") is None
+                else _arr(p["root_velocity_mps"], (3,)),
             )
         )
     equipment = [
@@ -131,6 +139,7 @@ def frame_from_dict(d: Mapping[str, Any]) -> FrameResult:
             velocity=_arr(e["velocity_mps"], (3,)),
             observed=bool(e["observed"]),
             score=_f(e.get("score"), 0.0),
+            held_by=None if e.get("held_by") is None else int(e["held_by"]),
         )
         for e in d.get("equipment", [])
     ]

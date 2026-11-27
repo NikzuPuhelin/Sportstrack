@@ -156,7 +156,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.waitForFunction(() => { const i = document.querySelector(".replay-stage img"); return i && i.naturalWidth > 0; }, null, { timeout: 20000 });
     assert.ok(await canvasInk(page, ".chart-box canvas") > 500, "speed chart is drawn");
     assert.equal(await page.locator(".stat-table tbody tr").count(), 1);
-    await page.waitForSelector(".card:has-text('At this moment') .kv");
+    await page.waitForSelector(".card:has-text('At this moment')");  // a new track needs a second sighting, so frame 0 may be empty
     // play, then pause with the space bar
     const label = () => page.locator(".transport .time b").innerText();
     assert.equal(await label(), "0:00.0");
@@ -170,6 +170,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     // scrub, step, and use the arrow keys
     await page.evaluate(() => { const s = document.querySelector(".scrub input"); s.value = "1.5"; s.dispatchEvent(new Event("input", { bubbles: true })); });
     assert.equal(await label(), "0:01.5");
+    await page.waitForSelector(".card:has-text('At this moment') .kv");  // the inspector shows the selected player
     await page.keyboard.press("Shift+ArrowRight");  // ten frames forward
     assert.equal(await label(), "0:01.8");
     await page.keyboard.press("ArrowLeft");  // one frame back

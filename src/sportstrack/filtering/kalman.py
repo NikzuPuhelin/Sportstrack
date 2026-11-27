@@ -41,13 +41,23 @@ class ConstantVelocityKalman3D:
         self.x[3:] += self.a * dt
         self.P = F @ self.P @ F.T + Q
 
-    def update(self, z: np.ndarray) -> None:
+    def update(self, z: np.ndarray, R: np.ndarray | float | None = None) -> None:
+        """Fuse a position measurement; ``R`` is its (3, 3) covariance or an isotropic sigma (m)."""
+        if R is None:
+            R = self.R
+        elif np.ndim(R) == 0:
+            R = np.eye(3) * float(R) ** 2
         H = np.hstack([np.eye(3), np.zeros((3, 3))])
-        S = H @ self.P @ H.T + self.R
+        S = H @ self.P @ H.T + R
         K = self.P @ H.T @ np.linalg.inv(S)
         self.x = self.x + K @ (np.asarray(z, dtype=float).reshape(3) - H @ self.x)
         I_KH = np.eye(6) - K @ H
-        self.P = I_KH @ self.P @ I_KH.T + K @ self.R @ K.T  # Joseph form, stays symmetric PSD
+        self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T  # Joseph form, stays symmetric PSD
+
+    def set_state(self, position: np.ndarray, velocity: np.ndarray) -> None:
+        self.x = np.concatenate(
+            [np.asarray(position, float).reshape(3), np.asarray(velocity, float).reshape(3)]
+        )
 
     @property
     def position(self) -> np.ndarray:

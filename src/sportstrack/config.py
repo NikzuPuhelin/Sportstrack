@@ -78,11 +78,33 @@ class FusionConfig:
     reid_weight: float = 0.25  # weight of appearance distance vs. geometric distance
     reproj_outlier_px: float = 8.0  # drop a view whose reprojection error exceeds this
     equipment_epipolar_max_dist_m: float = 0.5
+    equipment_pixel_noise_px: float = 2.0  # detector centre noise; sets each 3D point's covariance
     # Global-ID persistence
     id_vote_dist_m: float = 0.4  # a local-track-ID vote is rejected if the 3D jump exceeds this
     id_match_dist_m: float = 0.75  # base spatial gate for re-attaching an ID
     id_max_speed_mps: float = 8.0  # gate grows with time since the ID was last seen
     id_max_age_s: float = 2.0
+    # --- track-first fusion (``mode: tracks``): follows each player with a motion model, so crowds,
+    # contact and occlusion do not scramble identities.  ``legacy`` = per-frame clustering only.
+    mode: str = "tracks"
+    track_gate_bodies: float = 0.55  # max pose mismatch to accept a detection, in body heights
+    track_appearance_weight: float = 0.5
+    track_local_id_bonus: float = 0.12  # cost reduction when the camera's own tracker agrees
+    track_accel_noise_mps2: float = 5.0  # horizontal manoeuvre noise of a player
+    track_meas_noise_m: float = 0.07  # triangulated root accuracy
+    track_mono_noise_m: float = 0.4  # ground-plane position from a single camera
+    track_confirm_hits: int = 2
+    track_max_coast_s: float = 3.0  # keep predicting an unseen player this long
+    track_reid_max_age_s: float = 12.0  # ... then remember it this long for re-identification
+    track_max_speed_mps: float = 11.5  # no footballer is faster; used to reject impossible updates
+    track_coast_tau_s: float = 1.0  # an unseen player's velocity decays with this time constant
+    track_resync_m: float = (
+        0.6  # a measurement this far (plus 3 sigma) from the prediction restarts the filter
+    )
+    # A new track is only accepted if its cameras agree: mean reprojection error of the seed cluster
+    # must stay below max(track_seed_min_px, track_seed_reproj_frac * person height in pixels).
+    track_seed_min_px: float = 3.0
+    track_seed_reproj_frac: float = 0.02
 
 
 @dataclass
@@ -99,8 +121,15 @@ class FilterConfig:
     one_euro_d_cutoff: float = 1.0
     one_euro_reset_s: float = 0.5
     # Kalman on equipment
-    kalman_accel_noise_mps2: float = 30.0
-    kalman_meas_noise_m: float = 0.05
+    kalman_accel_noise_mps2: float = 30.0  # the "manoeuvring" model: carried, kicked, tackled
+    kalman_meas_noise_m: float = 0.05  # used when an observation brings no covariance of its own
+    # Interacting multiple models: a resting item is averaged hard, a manoeuvring one follows
+    # closely, a ballistic one (``ballistic_labels``) flies under gravity.  ``imm: false`` = the
+    # single model above.
+    imm: bool = True
+    kalman_accel_noise_rest_mps2: float = 1.5
+    kalman_accel_noise_flight_mps2: float = 3.0
+    imm_p_stay: float = 0.95
     # Ballistic gap-bridging: labels listed here are modelled as free-flying projectiles
     # (constant acceleration ``gravity_mps2`` along world -Z).  Rackets, bats and other gear
     # keep the plain constant-velocity model.  Set ``ballistic_labels: []`` to disable.
@@ -109,6 +138,12 @@ class FilterConfig:
     tracker_gate_m: float = 1.5
     max_gap_frames: int = 5  # spec: bridge 2-5 frame detection gaps
     confirm_hits: int = 2
+    # Carried equipment: a ball that vanishes right next to a player (tucked in an arm, buried in
+    # a tackle) is assumed to travel with that player instead of being forgotten.
+    carry_radius_m: float = 0.9  # how close to a player it must have been
+    carry_rel_speed_mps: float = 5.0  # ... and moving with them (a thrown ball is not carried)
+    carry_hold_s: float = 8.0  # how long a carried item is kept without a sighting
+    carry_gate_m: float = 2.5  # re-acquisition radius grows to this while it is hidden
 
 
 @dataclass
@@ -216,6 +251,9 @@ def validate_config(cfg: Config) -> Config:
         (cfg.fusion.epipolar_max_dist_m > 0, "fusion.epipolar_max_dist_m must be > 0"),
         (cfg.fusion.min_views >= 2, "fusion.min_views must be >= 2 to triangulate"),
         (0.0 <= cfg.fusion.kp_conf_min <= 1.0, "fusion.kp_conf_min must be in [0, 1]"),
+        (cfg.fusion.mode in {"tracks", "legacy"}, "fusion.mode must be tracks or legacy"),
+        (cfg.fusion.track_gate_bodies > 0, "fusion.track_gate_bodies must be > 0"),
+        (cfg.fusion.track_max_coast_s >= 0, "fusion.track_max_coast_s must be >= 0"),
         (cfg.fusion.reproj_outlier_px > 0, "fusion.reproj_outlier_px must be > 0"),
         (cfg.filtering.max_gap_frames >= 0, "filtering.max_gap_frames must be >= 0"),
         (cfg.filtering.confirm_hits >= 1, "filtering.confirm_hits must be >= 1"),

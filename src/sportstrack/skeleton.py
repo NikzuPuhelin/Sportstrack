@@ -63,3 +63,18 @@ def root_position(keypoints_xyz: np.ndarray) -> np.ndarray | None:
     if len(finite):
         return finite.mean(axis=0)
     return None
+
+
+def standing_height_offsets() -> np.ndarray:
+    """Typical height of each keypoint relative to the hip midpoint for an upright adult (metres).
+
+    Used to place a keypoint seen by a *single* camera: its ray is intersected with the horizontal
+    plane at (hip height + this offset), which is where that body part actually is.
+    """
+    heights = {
+        "nose": 1.62, "left_eye": 1.66, "right_eye": 1.66, "left_ear": 1.63, "right_ear": 1.63,
+        "left_shoulder": 1.45, "right_shoulder": 1.45, "left_elbow": 1.17, "right_elbow": 1.17,
+        "left_wrist": 0.92, "right_wrist": 0.92, "left_hip": 0.95, "right_hip": 0.95,
+        "left_knee": 0.50, "right_knee": 0.50, "left_ankle": 0.08, "right_ankle": 0.08,
+    }  # fmt: skip
+    return np.array([heights[n] - 0.95 for n in COCO_KEYPOINTS])

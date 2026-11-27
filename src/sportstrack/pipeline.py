@@ -22,6 +22,7 @@ from .export import Exporter, build_exporters, build_metadata
 from .fanout import CameraFailureError, CameraFanout  # noqa: F401 - re-exported for callers
 from .filtering import EquipmentTracker3D, SkeletonSmoother
 from .fusion import EquipmentFuser, PlayerFuser
+from .fusion.track_fusion import TrackFuser
 from .ingest.subframe import SubFrameCorrector
 from .kinematics import InteractionDetector, KinematicsEngine
 from .types import CameraFrame, FrameResult, FrameSource, SyncedFrameSet
@@ -58,7 +59,11 @@ class TrackingPipeline:
         self.viewer: Viewer3D = viewer or NullViewer()
         self.overlay = overlay
 
-        self.player_fuser = PlayerFuser(cfg.fusion, self.cameras)
+        self.player_fuser = (
+            TrackFuser(cfg.fusion, self.cameras)
+            if cfg.fusion.mode == "tracks"
+            else PlayerFuser(cfg.fusion, self.cameras)
+        )
         self.equipment_fuser = EquipmentFuser(cfg.fusion, self.cameras)
         self.equipment_tracker = EquipmentTracker3D(cfg.filtering)
         self.smoother = SkeletonSmoother(cfg.filtering)
@@ -106,7 +111,9 @@ class TrackingPipeline:
         with timer.stage("4a_fuse_players"):
             players = self.player_fuser.fuse(fuse_people, t)
         with timer.stage("4b_fuse_equipment"):
-            equipment = self.equipment_tracker.update(self.equipment_fuser.fuse(fuse_equip), t)
+            equipment = self.equipment_tracker.update(
+                self.equipment_fuser.fuse(fuse_equip), t, players
+            )
         with timer.stage("4c_smooth"):
             for p in players:
                 self.smoother.smooth(p, t)

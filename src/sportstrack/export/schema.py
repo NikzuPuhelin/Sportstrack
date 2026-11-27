@@ -3,14 +3,15 @@
 JSON document layout (``tracking.json``)::
 
     {
-      "schema_version": "0.1.0",
+      "schema_version": "0.2.0",
       "metadata": { units, keypoint_names, joint_angle_names, fps, cameras, config, ... },
       "frames": [
         { "frame_index": 0, "timestamp_s": 0.0,
           "players":   [ {global_id, root_xyz, keypoints_xyz[17][3], keypoint_confidence[17],
                           n_views[17], joint_angles_deg{}, joint_angular_velocity_dps{},
-                          keypoint_speed_mps[17], root_speed_mps, source_tracks{}} ],
-          "equipment": [ {track_id, label, xyz, velocity_mps, speed_mps, observed} ],
+                          keypoint_speed_mps[17], root_speed_mps, source_tracks{},
+                          predicted, team} ],
+          "equipment": [ {track_id, label, xyz, velocity_mps, speed_mps, observed, held_by} ],
           "events":    [ {type, ...} ] } ],
       "events": [ ...all events, in order... ]
     }
@@ -34,7 +35,7 @@ from ..config import Config
 from ..skeleton import COCO_KEYPOINTS, JOINT_ANGLES
 from ..types import FrameResult, InteractionEvent
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.2.0"  # 0.2: + predicted, team, held_by, filtered root / velocity
 
 UNITS = {
     "position": "m",
@@ -98,10 +99,15 @@ def frame_to_dict(r: FrameResult, *, extended: bool = False) -> dict[str, Any]:
             "keypoint_speed_mps": p.keypoint_speed_mps(),
             "root_speed_mps": p.root_speed_mps,
             "source_tracks": p.source_tracks,
+            # ``predicted``: nobody saw this player this frame, the position is the motion model's
+            "predicted": p.predicted,
+            "team": p.team,
             **(
                 {
                     "keypoint_velocity_mps": p.keypoint_velocity_mps,
                     "reprojection_error_px": p.reproj_error_px,
+                    "root_filtered_xyz": p.root_filtered,
+                    "root_velocity_mps": p.root_velocity_mps,
                 }
                 if extended
                 else {}
@@ -117,6 +123,7 @@ def frame_to_dict(r: FrameResult, *, extended: bool = False) -> dict[str, Any]:
             "velocity_mps": e.velocity,
             "speed_mps": e.speed_mps,
             "observed": e.observed,
+            "held_by": e.held_by,  # player it is assumed to travel with while unobserved
             **({"score": e.score} if extended else {}),
         }
         for e in r.equipment

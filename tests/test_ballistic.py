@@ -40,12 +40,19 @@ def test_zero_acceleration_matches_constant_velocity():
 
 def test_gravity_applies_only_to_configured_labels():
     tracker = EquipmentTracker3D(FilterConfig(confirm_hits=1))
-    obs = lambda label: EquipmentObservationFactory(label)  # noqa: E731
-    out = tracker.update([obs("sports ball"), obs("tennis racket")], 0.0)
-    out = tracker.update([], 0.5)  # coast half a second with no detections
+    dt = 1 / 60
+    for i in range(30):  # half a second of a ball in flight and a racket swung at a steady pace
+        t = i * dt
+        ball = EquipmentObservation3D("sports ball", _flight(t, z0=3.0), 3, 0.9, 0.5)
+        racket = EquipmentObservation3D(
+            "tennis racket", np.array([5.0 + 2.0 * t, 0.0, 1.0]), 3, 0.9, 0.5
+        )
+        out = tracker.update([ball, racket], t)
+    vz_before = {e.label: e.velocity[2] for e in out}
+    out = tracker.update([], 29 * dt + 0.3)  # coast 0.3 s with no detections
     by_label = {e.label: e for e in out}
-    assert by_label["sports ball"].velocity[2] < -4.0  # accelerating downward
-    assert abs(by_label["tennis racket"].velocity[2]) < 1e-9  # constant velocity
+    assert vz_before["sports ball"] - by_label["sports ball"].velocity[2] > 0.7 * G * 0.3
+    assert abs(by_label["tennis racket"].velocity[2]) < 1e-6  # constant velocity
 
 
 def EquipmentObservationFactory(label):

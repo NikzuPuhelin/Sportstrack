@@ -106,14 +106,23 @@ class Player3D:
     joint_angles_deg: dict[str, float] = field(default_factory=dict)
     joint_angular_velocity_dps: dict[str, float] = field(default_factory=dict)
     keypoint_velocity_mps: np.ndarray | None = None  # (17, 3)
+    # Filled in by the track-first fusion (see fusion/track_fusion.py):
+    predicted: bool = False  # no camera saw this player this frame: position is the motion model's
+    team: int | None = None  # 0 / 1 / ... from the appearance clusters, None if unknown
+    root_filtered: np.ndarray | None = None  # (3,) Kalman-filtered hip-midpoint position
+    root_velocity_mps: np.ndarray | None = None  # (3,) Kalman velocity estimate
 
     @property
     def root(self) -> np.ndarray | None:
+        if self.root_filtered is not None:
+            return self.root_filtered
         return root_position(self.keypoints)
 
     @property
     def root_speed_mps(self) -> float:
         """Speed of the hip midpoint, NaN if velocities are not available yet."""
+        if self.root_velocity_mps is not None:
+            return float(np.linalg.norm(self.root_velocity_mps))
         if self.keypoint_velocity_mps is None:
             return float("nan")
         from .skeleton import KP
@@ -137,6 +146,7 @@ class EquipmentObservation3D:
     n_views: int
     score: float
     reproj_error_px: float
+    cov: np.ndarray | None = None  # (3, 3) m^2 position covariance from the camera geometry
 
 
 @dataclass
@@ -149,6 +159,7 @@ class Equipment3D:
     velocity: np.ndarray  # (3,) m/s
     observed: bool  # False when the position is a Kalman prediction bridging a detection gap
     score: float = 0.0
+    held_by: int | None = None  # player it is assumed to be hidden with while ``observed`` is False
 
     @property
     def speed_mps(self) -> float:

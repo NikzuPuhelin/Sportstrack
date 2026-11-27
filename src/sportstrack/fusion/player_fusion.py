@@ -13,7 +13,7 @@ from ..skeleton import root_position
 from ..types import PersonDetection2D, Player3D
 from .association import GlobalIdManager, progressive_associate
 from .epipolar import keypoint_ray_cost
-from .triangulation import triangulate_points
+from .triangulation import TriangulationResult, triangulate_points
 
 
 class PlayerFuser:
@@ -36,16 +36,22 @@ class PlayerFuser:
             a.embedding, b.embedding
         )
 
-    def fuse(
-        self, people_by_cam: Mapping[str, Sequence[PersonDetection2D]], t: float
-    ) -> list[Player3D]:
+    def build_clusters(
+        self, people_by_cam: Mapping[str, Sequence[PersonDetection2D]]
+    ) -> list[
+        tuple[dict[str, PersonDetection2D], TriangulationResult, np.ndarray, np.ndarray | None]
+    ]:
+        """Group detections of one person across cameras and triangulate each group.
+
+        Returns ``(cluster, triangulation, mean_confidence, root)`` for every group that could be
+        reconstructed (at least ``min_views`` cameras and some finite keypoints).
+        """
         cfg = self.cfg
         clusters = progressive_associate(people_by_cam, self._pair_cost)
-
         built = []
         for cluster in clusters:
             if len(cluster) < cfg.min_views:
-                continue  # single-view detections cannot be triangulated (MVP)
+                continue  # single-view detections cannot be triangulated
             cams = [self.cameras[c] for c in cluster]
             pts = np.stack([d.keypoints[:, :2] for d in cluster.values()])
             conf = np.stack([d.keypoints[:, 2] for d in cluster.values()])
@@ -57,6 +63,12 @@ class PlayerFuser:
                 continue
             mean_conf = conf.sum(axis=0) / np.maximum((conf > 0).sum(axis=0), 1)
             built.append((cluster, tri, mean_conf, root_position(tri.xyz)))
+        return built
+
+    def fuse(
+        self, people_by_cam: Mapping[str, Sequence[PersonDetection2D]], t: float
+    ) -> list[Player3D]:
+        built = self.build_clusters(people_by_cam)
 
         gids = self.ids.assign([b[0] for b in built], [b[3] for b in built], t)
 
