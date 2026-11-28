@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.6.0
+
+Track a video file - people and the ball - into plain text, and the first run on real footage.
+
+- **`sportstrack track-video`** (`sportstrack.clip`): reads every frame of a clip in order (nothing dropped, unlike
+  `live`, which paces a file like a camera), tracks people (pose + BoT-SORT IDs) and the ball, detects shot cuts and
+  resets the trackers at them, and writes `tracking.txt` (every parameter in a commented header - run, software
+  versions, video + SHA-256, detector weights + SHA-256 and thresholds, the tracker's resolved parameters, ball-tracker
+  parameters - then `[players]`, `[ball]` and `[ball_candidates]` tables), `tracking.jsonl`, `players.csv` (with the 17
+  keypoints), `ball.csv`, `ball_candidates.csv`, `mot_players.txt`, `parameters.yaml`, `config.yaml`, `summary.json`,
+  `report.txt` and an annotated `overlay.mp4` (re-encoded as H.264 when `ffmpeg` is available).
+- **`sportstrack.clipio`**: the text format (`sportstrack-clip-text 1`) and `read_clip_text`, which returns the header
+  sections and the tables as plain Python values.
+- `--detections tracking.jsonl` re-uses an earlier run's detections (and player IDs) so the ball tracker can be
+  re-tuned and everything re-rendered in seconds without the networks; the new header records the replay and carries
+  over the original detector parameters. `--note "..."` writes reviewer remarks into the header and the report.
+- **`BallTracker2D`** (`filtering.ball_tracker2d`): an image-space Kalman + Hungarian ball tracker for a small, noisy,
+  fast object - gated by speed and time since the last sighting, merges duplicate boxes, bridges gaps (reported as
+  `predicted`) for as long as the sightings behind a track justify, drops tracks that leave the picture, counts a
+  sighting on a person's box or keypoints (gloves, helmets, boots) for little, and picks the primary ball with
+  hysteresis. `Ball2D` and an optional `ball_tracks` list per camera in 2D log frames (additive: `log_version` is
+  unchanged and older readers ignore it).
+- 2D overlay: large ID tags in the camera's own colours, thin skeletons, raw ball detections with their scores, the
+  tracked ball (solid when detected, dashed when predicted) with a trail that follows one track only, and a
+  configurable label. `YoloPoseTracker.reset()` forgets the tracker state at a cut.
+- **First run of the Ultralytics wrappers on real weights** (a 10-second NFL broadcast clip, CPU): they ran without
+  code changes. Findings, recorded in the README: players mostly hold their IDs (72 IDs for at most 18 people; 16
+  tracks carry 66 % of the detections), and the stock COCO `sports ball` class does not find the football - its
+  steadiest track on the clip follows what is most likely a penalty flag. A better ball detector is the next step.
+
 ## 0.5.0
 
 Tracking many targets at once, and proof that it works.

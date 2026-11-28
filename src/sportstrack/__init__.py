@@ -11,6 +11,7 @@ Package layout mirrors the five pipeline stages in the MVP specification:
     export/       Stage 5  JSON / CSV serialisation
     viz/          Stage 5  2D debug overlays and the 3D viewport
     live/         Live capture from connected cameras: sync, overlay, recording, text log
+    clip.py       Offline tracking of a video file (people + ball) into text / CSV / video
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

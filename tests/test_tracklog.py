@@ -20,6 +20,7 @@ from sportstrack.pipeline import build_synthetic_pipeline
 from sportstrack.skeleton import NUM_KEYPOINTS
 from sportstrack.synthetic import SyntheticScene
 from sportstrack.types import (
+    Ball2D,
     CameraObservations2D,
     EquipmentDetection2D,
     EventType,
@@ -313,3 +314,22 @@ def test_track_fields_survive_the_schema(tmp_path):
         frame_to_dict(FrameResult(0, 0.0, [make_player(5)], [], []), extended=True)
     )
     assert plain.players[0].team is None and not plain.players[0].predicted
+
+
+def test_ball_tracks_survive_the_2d_log_and_are_absent_when_there_are_none(tmp_path):
+    ball = Ball2D(
+        3, np.array([120.5, 80.25]), np.array([116.0, 76.0, 125.0, 84.5]), 0.42, False,
+        np.array([300.0, -120.0]), hits=7, primary=True,
+    )  # fmt: skip
+    frame = FrameResult2D(4, 0.133, {"cam": CameraObservations2D(ball_tracks=[ball])})
+    d = frame2d_to_dict(frame)["cameras"]["cam"]["ball_tracks"][0]
+    assert d["track_id"] == 3 and d["primary"] is True and d["observed"] is False
+    assert d["center_xy"] == [120.5, 80.25] and d["velocity_px_s"] == [300.0, -120.0]
+    back = frame2d_from_dict(frame2d_to_dict(frame)).cameras["cam"].ball_tracks[0]
+    assert (back.track_id, back.hits, back.primary, back.observed) == (3, 7, True, False)
+    assert np.allclose(back.center, [120.5, 80.25]) and np.allclose(
+        back.bbox_xyxy, [116, 76, 125, 84.5]
+    )
+    assert np.allclose(back.velocity, [300, -120]) and back.score == pytest.approx(0.42)
+    assert "ball_tracks" not in frame2d_to_dict(_frame2d())["cameras"]["cam"]
+    assert frame2d_from_dict(frame2d_to_dict(_frame2d())).cameras["cam"].ball_tracks == []

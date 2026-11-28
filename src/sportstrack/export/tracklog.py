@@ -36,6 +36,7 @@ import numpy as np
 from ..kinematics.metrics import compute_joint_angles_2d
 from ..skeleton import NUM_KEYPOINTS
 from ..types import (
+    Ball2D,
     CameraObservations2D,
     Equipment3D,
     EquipmentDetection2D,
@@ -85,6 +86,25 @@ def frame2d_to_dict(r: FrameResult2D) -> dict[str, Any]:
                 }
                 for e in obs.equipment
             ],
+            **(
+                {
+                    "ball_tracks": [
+                        {
+                            "track_id": b.track_id,
+                            "primary": b.primary,
+                            "observed": b.observed,
+                            "score": b.score,
+                            "center_xy": b.center,
+                            "bbox_xyxy": b.bbox_xyxy,
+                            "velocity_px_s": b.velocity,
+                            "hits": b.hits,
+                        }
+                        for b in obs.ball_tracks
+                    ]
+                }
+                if obs.ball_tracks
+                else {}
+            ),
         }
     return to_jsonable(
         {"frame_index": r.frame_index, "timestamp_s": r.timestamp, "cameras": cams}, ndigits=3
@@ -183,7 +203,20 @@ def frame2d_from_dict(d: Mapping[str, Any]) -> FrameResult2D:
             EquipmentDetection2D(cid, e["label"], _arr(e["bbox_xyxy"], (4,)), _f(e["score"], 0.0))
             for e in obs.get("equipment", [])
         ]
-        cams[cid] = CameraObservations2D(people, equipment)
+        balls = [
+            Ball2D(
+                track_id=int(b["track_id"]),
+                center=_arr(b["center_xy"], (2,)),
+                bbox_xyxy=_arr(b["bbox_xyxy"], (4,)),
+                score=_f(b.get("score"), 0.0),
+                observed=bool(b.get("observed", True)),
+                velocity=_arr(b.get("velocity_px_s"), (2,), 0.0),
+                hits=int(b.get("hits", 0)),
+                primary=bool(b.get("primary", False)),
+            )
+            for b in obs.get("ball_tracks", [])
+        ]
+        cams[cid] = CameraObservations2D(people, equipment, balls)
     return FrameResult2D(int(d["frame_index"]), float(d["timestamp_s"]), cams)
 
 

@@ -7,6 +7,7 @@ calibrate-extrinsics intrinsics + surveyed landmarks + clicked pixels -> full ca
 sync-offsets         flash / clap detection -> sync_offset_s values for the rig file
 init-config          write the default (spec) configuration as YAML
 devices              list the video capture devices (webcams, capture cards) connected to this Linux box
+track-video          track people and the ball in a video file (every frame) into text / CSV / video
 live                 track on live cameras: overlay on screen / in a browser, record, write a text log
 log                  read a tracking log written by `live` (info | show | csv)
 gui                  the graphical interface: live view, session replay, cameras, settings
@@ -73,6 +74,69 @@ def _cmd_run(args: argparse.Namespace) -> int:
         json.dumps(summary.to_dict(), indent=2), encoding="utf-8"
     )
     print(json.dumps(summary.to_dict(), indent=2))
+    return 0
+
+
+def _cmd_track_video(args: argparse.Namespace) -> int:
+    from .clip import ClipError, ClipOptions, track_clip
+    from .filtering import BallTrackerConfig
+
+    cfg = load_config(args.config)
+    if args.pose_model:
+        cfg.pose.weights = args.pose_model
+    if args.pose_imgsz:
+        cfg.pose.imgsz = args.pose_imgsz
+    if args.person_conf is not None:
+        cfg.pose.person_conf_min = args.person_conf
+    if args.tracker:
+        cfg.pose.tracker = args.tracker
+    if args.ball_model:
+        cfg.equipment.weights = args.ball_model
+    if args.ball_imgsz:
+        cfg.equipment.imgsz = args.ball_imgsz
+    if args.ball_conf is not None:
+        cfg.equipment.conf_min = args.ball_conf
+    if args.device:
+        cfg.pose.device = cfg.equipment.device = args.device
+    cfg.equipment.labels = ["sports ball"]  # this command follows people and the ball only
+
+    ball = BallTrackerConfig()
+    for field_name, value in (
+        ("min_score", args.ball_min_score),
+        ("gate_px", args.ball_gate),
+        ("max_gap_s", args.ball_max_gap),
+        ("confirm_hits", args.ball_confirm),
+    ):
+        if value is not None:
+            setattr(ball, field_name, value)
+
+    if args.ball_conf is not None and args.ball_min_score is None:
+        ball.min_score = min(
+            ball.min_score, args.ball_conf
+        )  # the tracker may use what the detector keeps
+
+    opts = ClipOptions(
+        video=args.video,
+        out_dir=args.out,
+        camera_id=args.camera_id,
+        start_s=args.start,
+        end_s=args.end,
+        max_frames=args.max_frames,
+        track_ball=not args.no_ball,
+        ball=ball,
+        overlay=not args.no_overlay,
+        cut_threshold=None if args.no_cuts else args.cut_threshold,
+        detections_from=args.detections,
+        notes=list(args.note),
+        argv=["sportstrack", *sys.argv[1:]],
+    )
+    try:
+        result = track_clip(cfg, opts)
+    except ClipError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print((result.out_dir / "report.txt").read_text(encoding="utf-8"))
+    print(f"outputs in {result.out_dir.resolve()}")
     return 0
 
 
@@ -395,6 +459,66 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--out", default="out/run")
     r.add_argument("--max-frames", type=int)
     r.set_defaults(func=_cmd_run)
+
+    tv = sub.add_parser(
+        "track-video",
+        help="track people and the ball in a video file, every frame, and write the data to text",
+        description="Track people (pose + persistent IDs) and the ball in a video file - every "
+        "frame, none dropped - and write tracking.txt (all parameters + tables), tracking.jsonl, "
+        "CSV tables, MOT text, an annotated video and a report.  Positions are in pixels.",
+    )
+    tv.add_argument("video", help="video file")
+    tv.add_argument("--out", default="out/clip", help="output folder")
+    tv.add_argument("--config", help="pipeline YAML (see `init-config`)")
+    tv.add_argument("--camera-id", default="cam1")
+    tv.add_argument("--start", type=float, default=0.0, help="first second to track")
+    tv.add_argument("--end", type=float, help="stop at this second")
+    tv.add_argument("--max-frames", type=int, help="track at most this many frames")
+    tv.add_argument("--pose-model", help="pose weights (default yolov8m-pose.pt)")
+    tv.add_argument("--pose-imgsz", type=int, help="pose network input size (default 640)")
+    tv.add_argument("--person-conf", type=float, help="minimum person confidence (default 0.25)")
+    tv.add_argument("--tracker", help="botsort.yaml (default) or bytetrack.yaml, or a YAML path")
+    tv.add_argument("--ball-model", help="ball detector weights (default yolov8s.pt)")
+    tv.add_argument("--ball-imgsz", type=int, help="ball detector input size (default 1280)")
+    tv.add_argument(
+        "--ball-conf",
+        type=float,
+        help="ball detector threshold; the ball is tiny and scores low on broadcast video, so "
+        "0.05 is a sensible value for a large model (default 0.15)",
+    )
+    tv.add_argument(
+        "--ball-min-score", type=float, help="ball tracker: ignore detections below this"
+    )
+    tv.add_argument("--ball-gate", type=float, help="ball tracker: base gate in pixels")
+    tv.add_argument(
+        "--ball-max-gap", type=float, help="ball tracker: seconds a track survives unseen"
+    )
+    tv.add_argument("--ball-confirm", type=int, help="ball tracker: sightings before reporting")
+    tv.add_argument("--no-ball", action="store_true", help="people only (faster)")
+    tv.add_argument("--no-overlay", action="store_true", help="do not write overlay.mp4")
+    tv.add_argument(
+        "--cut-threshold",
+        type=float,
+        default=0.5,
+        help="a frame-to-frame colour-histogram distance above this is a shot cut (default 0.5)",
+    )
+    tv.add_argument("--no-cuts", action="store_true", help="do not look for shot cuts")
+    tv.add_argument("--device", help="cpu, cuda, cuda:0, mps (default: best available)")
+    tv.add_argument(
+        "--detections",
+        metavar="TRACKING.JSONL",
+        help="re-use the detections of an earlier run instead of running the networks again "
+        "(re-tune the ball tracker or re-render in seconds)",
+    )
+    tv.add_argument(
+        "--note",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="a remark to record in the header of tracking.txt (repeatable): what you saw when "
+        "you reviewed the result",
+    )
+    tv.set_defaults(func=_cmd_track_video)
 
     ci = sub.add_parser("calibrate-intrinsics")
     ci.add_argument("--images", nargs="+", required=True, help="image paths or glob patterns")

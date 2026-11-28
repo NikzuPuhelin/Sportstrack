@@ -77,6 +77,11 @@ class YoloPoseTracker:
         self.model = YOLO(cfg.weights)
         self._device = resolve_device(cfg.device)
 
+    def reset(self) -> None:
+        """Forget every track (call at a cut in the broadcast: nobody carries over)."""
+        for tracker in getattr(getattr(self.model, "predictor", None), "trackers", None) or []:
+            tracker.reset()
+
     def track(
         self, frame: CameraFrame
     ) -> list[PersonDetection2D]:  # pragma: no cover - needs weights

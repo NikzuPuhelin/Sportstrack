@@ -79,8 +79,8 @@ page adds a top-down **field map** (team dots with ID numbers, trails, balls). T
 
 ### What it was tested on - and what that does and does not show
 
-**No real NFL footage was used.** A broadcast clip is one panning camera, which cannot exercise a calibrated
-multi-camera 3D pipeline; NFL footage is copyrighted; and the sandbox this was built in could not fetch it. Instead
+**The multi-camera benchmark uses no real footage.** A broadcast clip is one panning camera, which cannot exercise a
+calibrated multi-camera 3D pipeline, and NFL footage is copyrighted. Instead
 `sportstrack.football` simulates a play whose ground truth is exact to the centimetre: 22 players and 2 officials with
 bodies in contact (a twist in the line closes to 0.4 m, 16 pairs come within 0.8 m), a four-man pile-up, a snapped,
 thrown, caught and buried ball plus a second ball, geometric occlusion, keypoint noise / dropout / outliers / ghost
@@ -116,10 +116,11 @@ ball 97 % (the touchline ball is seen by two cameras); with **3** the ball is mo
 cameras) and one player buried in the pile is covered 76 % of the time (people MOTA 97.8 %).
 
 **What this does not show.** It is a simulation: detector errors are Gaussian-plus-outliers, jerseys differ only by
-colour, calibration is exact, and the cameras never move. The YOLO wrappers have **not** been run against real
-weights here (no PyTorch / network), so real pose and ball detectors, lens distortion, motion blur, identical kits
-and imperfect calibration are all untested. Treat the numbers as a regression gate and an upper bound, then
-measure your own footage as below.
+colour, calibration is exact, and the cameras never move. The benchmark runs no neural network, so real
+detectors, lens distortion, motion blur, identical kits and imperfect calibration are untested by it (one real
+single-camera clip *was* tracked in 2D, with no ground truth - see
+[Tracking a video file](#tracking-a-video-file-people-and-the-ball-every-frame)). Treat the numbers as a regression
+gate and an upper bound, then measure your own footage as below.
 
 ### Checking your own footage
 
@@ -135,6 +136,75 @@ measure your own footage as below.
   *identity churn* (IDs handed out beyond the number present at once), short-lived flicker, gaps, impossible jumps and
   jitter - with timestamps to look up in the video. Suspects are places to look, not proof; on the legacy tracker's
   output for the play above it reports (on a 4-second, 4-camera cut) 41 IDs handed out for 24 people, 3 possible swaps, 11 flickers, 37 tracks with gaps and 34 impossible jumps, on the track-first output none.
+
+## Tracking a video file: people and the ball, every frame
+
+`sportstrack live --devices clip.mp4` treats a file like a camera - paced in real time, frames dropped when the
+tracker is slow. To *analyse a clip* use `track-video`, which reads every frame in order:
+
+```bash
+pip install -e ".[models]"        # Ultralytics / PyTorch (CPU is fine for a short clip)
+sportstrack track-video play.mp4 --out out/play \
+    --pose-model yolov8m-pose.pt --ball-model yolov8x.pt --ball-conf 0.03
+```
+
+People are YOLOv8-Pose detections linked by BoT-SORT (with its camera-motion compensation) into persistent IDs; the
+ball is a low-threshold detector whose sightings are linked by a constant-velocity Kalman tracker
+(`filtering/ball_tracker2d.py`) that bridges short gaps (reported as `predicted`) and names the most convincing track the
+*primary* ball. Everything is in **image pixels** (origin top-left): a panning broadcast camera has no field coordinates.
+Shot cuts are detected and reset both trackers - IDs are never carried across a cut.
+
+| file | contents |
+|---|---|
+| `tracking.txt` | **all parameters** in a commented header (run, software versions, video + SHA-256, detector weights + SHA-256 and thresholds, the tracker's resolved parameters, ball-tracker parameters, shot-cut threshold, coordinate conventions), then the `[players]`, `[ball]` and `[ball_candidates]` tables |
+| `tracking.jsonl` | the full-fidelity log (keypoints, every detection, ball tracks); `sportstrack log show` / `evaluate` read it |
+| `players.csv` `ball.csv` `ball_candidates.csv` | the same tables as CSV (`players.csv` adds the 17 keypoints) |
+| `mot_players.txt` | players as MOTChallenge text, for `sportstrack evaluate` or any MOT tool |
+| `parameters.yaml` `config.yaml` | the parameters as YAML; `config.yaml` is the pipeline part and can be passed back with `--config` |
+| `summary.json` `report.txt` | what was found, ID-continuity diagnostics, ball coverage, timing |
+| `overlay.mp4` | the video with ID tags, skeletons, raw ball detections, the ball track and its trail |
+
+`tracking.txt` is meant to be read by people *and* programs: `#` lines are parameters and notes, a table starts at a
+`[name]` line followed by its column names, values are separated by single spaces.
+
+```python
+from sportstrack.clipio import read_clip_text
+
+data = read_clip_text("out/play/tracking.txt")
+data["header"]["ball.tracker"]["gate_px"]        # 45
+data["header"]["video"]["fps"]                    # 29.97
+players = data["tables"]["players"]               # [{"frame": 0, "id": 1, "x1": 0.4, ..., "foot_x": 148.5}, ...]
+ball = [r for r in data["tables"]["ball"] if r["primary"]]
+```
+
+`--note "..."` (repeatable) writes a remark into the header of `tracking.txt` and the report - use it to record what you
+saw when you reviewed the result, so the data file carries its own caveats.
+
+`--detections out/play/tracking.jsonl` re-uses the detections (and the player IDs) of an earlier run, so the ball tracker
+(`--ball-min-score`, `--ball-gate`, `--ball-max-gap`, `--ball-confirm`) can be re-tuned and everything re-rendered in
+seconds without running the networks again; the new header records that and carries over the original detector
+parameters.
+
+### What happened on a real NFL broadcast clip
+
+One 10-second Seahawks-49ers clip (854 x 480, 29.97 fps, 300 frames, a panning and zooming camera with heavy motion
+blur, no shot cuts), run on a 4-core CPU with `yolov8m-pose` at 960 px for people and `yolov8x` at 1280 px
+(threshold 0.03) for the ball: 0.44 frames per second, 2.3 s per frame. There is **no ground truth**; what follows is
+ground-truth-free diagnostics plus looking at the frames.
+
+| | |
+|---|---|
+| people | 72 IDs for at most 18 people on screen. 16 tracks last 30 frames or more (66 % of the 1513 person detections), 28 last 15 or more (82 %); 44 are fragments under 15 frames (the same players after blur or a pile-up, spectators, officials). The diagnostics list 23 possible fragmentations, no possible ID swaps, no impossible jumps. The close-ups at the end (one to three people) hold one ID for up to 137 frames. |
+| player-tracker settings tried | a 90-frame track memory instead of 30: 70 IDs, 20 fragmentations (a marginal gain); BoT-SORT's native re-identification: 81 IDs, 28 fragmentations (worse). The defaults stay. |
+| ball | **the football is not tracked.** The stock COCO `sports ball` class gave 275 candidates in 168 frames; the ones checked by eye were gloves, helmets and shoes (close-ups), camera flashes and signs (stands), and a small white object that is thrown in from the bottom left, lands and lies still on the grass - most likely a **penalty flag**. The ball tracker follows that object from frame 101 to 149 (23 frames detected, the rest bridged or extrapolated). The football itself is plainly visible, large and blurred, at frames 173-174 at the left edge of the picture; the detector did not find it. |
+
+So the pipeline runs end to end on real footage and produces the data, but the **ball needs a better detector**: a
+YOLO fine-tuned on football (including blurred, held and in-flight balls) or a dedicated small-object model; the tracker
+(`BallTracker2D`) is detector-agnostic. What the tracker adds today is housekeeping: duplicate boxes merged, sightings
+on a person's box or keypoints counted for little (gloves, helmets, boots are the commonest false positives - at the
+price that a *carried* ball is not reported), short tracks not extrapolated for long, tracks that leave the picture
+dropped, and a primary ball with hysteresis. Output is honest about it: `state` says `detected` or `predicted`, the
+raw candidates are kept in `ball_candidates`, and `--note` records the review.
 
 ## Using it on real footage
 
@@ -361,7 +431,7 @@ src/sportstrack/
   fusion/       epipolar, association (Hungarian + GlobalIdManager), triangulation (batched weighted DLT), player_fusion (legacy),
                 track_fusion (track-first, default), equipment_fusion
   filtering/    one_euro, kalman (3D const-velocity / ballistic), imm (rest / manoeuvre / flight), player_kalman,
-                equipment_tracker (Kalman + Hungarian + gap bridging + carry hold)
+                equipment_tracker (Kalman + Hungarian + gap bridging + carry hold), ball_tracker2d (image-space ball)
   kinematics/   metrics (angles, velocities), interactions (possession / strike / release)
   export/       schema, json_export (streaming), csv_export
   viz/          overlay2d (reprojection overlays, ID tags), palette (team colours), viewer3d (Rerun)
@@ -370,6 +440,7 @@ src/sportstrack/
   live/         devices (V4L2 discovery), capture (threads, ring buffers, reconnect), source (multi-camera sync),
                 session (3D / 2D live pipelines), display (window, MJPEG), record (overlay + raw), rig, virtual (demo)
   export/tracklog.py   JSON Lines tracking log: writer + reader
+  clip.py  clipio.py   track-video: offline every-frame clip tracking, its text / CSV tables and the text-file reader
   gui/          app (secure local server), manager (runs sessions), library (replay data), prefs (personal settings),
                 launch (CLI + launcher), static/ (the Nordic front end: no framework, bundled Inter font)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
@@ -413,13 +484,13 @@ supported - see above; the browser stream is a local viewer with no authenticati
 * **Tested (full suite passes, lint-clean):** all geometry, fusion, ID persistence, filtering, kinematics,
   event logic, export, config/rig handling, and the real-file path (video decode -> sync ->
   calibration JSON -> rig -> pipeline -> export) with fake detectors.
-* **Not run:** the Ultralytics and SAHI wrappers against real weights (no PyTorch/GPU here).
-  Their *parsing* is tested against stand-ins shaped like Ultralytics `Results`; the calls to
-  `YOLO.track` / `YOLO.predict` / `sahi.get_sliced_prediction` follow those libraries' documented
-  APIs but are unexecuted. Expect to fix small API mismatches on first run.
-* **No real footage:** nothing here says how accurate it is on actual athletes, lenses or
-  lighting. Synthetic noise is Gaussian; real YOLO errors are not. The multi-target results above come
-  from a simulated NFL-style play with exact ground truth, not from a real game.
+* **Run once on real weights:** the Ultralytics wrappers (`YOLO.track`, `YOLO.predict`) ran on a real 10-second
+  broadcast clip (CPU, Ultralytics 8.4.220, YOLOv8m-pose / YOLOv8x) without code changes. **Not run:** the SAHI
+  wrapper and anything on a GPU. Parsing is also tested against stand-ins shaped like Ultralytics `Results`.
+* **One real clip, no ground truth:** the single-camera results below say what happens on that clip (players mostly
+  hold their IDs, the stock ball detector does not find the football) and nothing about accuracy in general.
+  Synthetic noise is Gaussian; real YOLO errors are not. The multi-target numbers above come from a simulated
+  NFL-style play with exact ground truth, not from a real game.
 * **Throughput** in the demo excludes neural-net inference. Real FPS will be dominated by two YOLO
   passes per camera per frame.
 

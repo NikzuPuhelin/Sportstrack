@@ -3,8 +3,8 @@ import pytest
 
 from sportstrack.calibration import CameraModel, Intrinsics, look_at
 from sportstrack.skeleton import KP, NUM_KEYPOINTS
-from sportstrack.types import Equipment3D, Player3D
-from sportstrack.viz.overlay2d import render_overlay
+from sportstrack.types import Ball2D, Equipment3D, EquipmentDetection2D, Player3D
+from sportstrack.viz.overlay2d import render_overlay, render_overlay_2d
 from sportstrack.viz.palette import BALL_RGB, TEAM_RGB, team_rgb
 
 W, H = 640, 360
@@ -104,3 +104,67 @@ def test_out_width_draws_at_the_size_a_mosaic_will_show(cam):
 def test_the_plain_label_style_is_still_available(cam):
     out = render_overlay(blank(), cam, [standing(2, 0.0, 0.0, team=0)], [], badges=False)
     assert count_color(out, TEAM_RGB[0]) == 0  # no team colours in the old style
+
+
+def ball2d(observed=True, primary=True, x=300.0, y=150.0):
+    return Ball2D(1, np.array([x, y]), np.array([x - 5, y - 5, x + 5, y + 5.0]), 0.4, observed,
+                  np.array([100.0, -50.0]), hits=5, primary=primary)  # fmt: skip
+
+
+def changed(a, b):
+    return (a != b).any(axis=2)
+
+
+def test_the_tracked_ball_is_ringed_labelled_and_trailed_in_2d():
+    base = blank()
+    plain = render_overlay_2d(base, "cam", [])
+    assert not changed(plain, base).any()  # nothing tracked, nothing drawn
+    drawn = render_overlay_2d(
+        base,
+        "cam",
+        [],
+        balls=[ball2d()],
+        ball_trail=[(250.0, 170.0), (280.0, 160.0), (300.0, 150.0)],
+    )
+    assert count_color(drawn, BALL_RGB) > 80  # ring, label and trail in the ball colour
+    ring_row = drawn[150, 300 - 9 - 2 - 1 : 300 - 9 - 2 + 2]  # on the ring's left edge
+    assert (np.abs(ring_row.astype(int) - bgr(BALL_RGB)).max(axis=1) <= 6).any()
+    assert changed(drawn, base)[160:180, 240:260].any()  # the trail passes (250, 170)
+
+
+def test_a_predicted_ball_is_dashed_and_says_so():
+    base = blank()
+    seen = render_overlay_2d(base, "cam", [], balls=[ball2d(observed=True, primary=False)])
+    guess = render_overlay_2d(base, "cam", [], balls=[ball2d(observed=False, primary=False)])
+    assert count_color(guess, BALL_RGB) < count_color(seen, BALL_RGB)  # gaps in the ring
+    label_seen = render_overlay_2d(base, "cam", [], balls=[ball2d(observed=True)])
+    label_guess = render_overlay_2d(base, "cam", [], balls=[ball2d(observed=False)])
+    # "BALL (predicted)" is a longer label than "BALL"
+    assert (
+        changed(label_guess, base)[130:150, 330:420].sum()
+        > changed(label_seen, base)[130:150, 330:420].sum()
+    )
+
+
+def test_only_the_primary_ball_gets_a_label():
+    base = blank()
+    primary = render_overlay_2d(base, "cam", [], balls=[ball2d(primary=True)])
+    other = render_overlay_2d(base, "cam", [], balls=[ball2d(primary=False)])
+    assert count_color(primary, BALL_RGB) > count_color(other, BALL_RGB)
+
+
+def test_raw_ball_detections_are_shown_with_their_score():
+    det = EquipmentDetection2D("cam", "sports ball", np.array([100.0, 100, 112, 112]), 0.31)
+    out = render_overlay_2d(blank(), "cam", [], [det])
+    assert changed(out, blank())[100:113, 100:113].any()
+    assert changed(out, blank())[95:115, 114:140].any()  # the score text beside the box
+
+
+def test_the_tracked_ball_can_be_called_something_else():
+    base = blank()
+    plain = render_overlay_2d(base, "cam", [], balls=[ball2d()])
+    named = render_overlay_2d(base, "cam", [], balls=[ball2d()], ball_label="ball?")
+    label = (slice(130, 150), slice(330, 420))
+    assert changed(plain, base)[label].any() and changed(named, base)[label].any()
+    assert (plain[label] != named[label]).any()  # another word...
+    assert (plain[:, :314] == named[:, :314]).all()  # ...and the ring is the same

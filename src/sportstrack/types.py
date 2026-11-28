@@ -190,11 +190,26 @@ class FrameResult:
 
 
 @dataclass
+class Ball2D:
+    """One tracked ball in one camera frame (image space; see ``BallTracker2D``)."""
+
+    track_id: int
+    center: np.ndarray  # (2,) px
+    bbox_xyxy: np.ndarray  # (4,) px
+    score: float  # detector confidence of this sighting; 0 when the position is only predicted
+    observed: bool  # False = the motion model bridging a gap
+    velocity: np.ndarray  # (2,) px/s
+    hits: int = 0  # sightings the track is built from
+    primary: bool = False  # the most convincing ball of this frame
+
+
+@dataclass
 class CameraObservations2D:
     """One camera's detections for one frame (uncalibrated / single-camera tracking)."""
 
     people: list[PersonDetection2D] = field(default_factory=list)
     equipment: list[EquipmentDetection2D] = field(default_factory=list)
+    ball_tracks: list[Ball2D] = field(default_factory=list)  # filled by the clip tracker
 
 
 @dataclass

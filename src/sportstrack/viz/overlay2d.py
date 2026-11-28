@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -363,37 +364,92 @@ def render_overlay_2d(
     people: Sequence[PersonDetection2D],
     equipment: Sequence[EquipmentDetection2D] = (),
     timestamp: float | None = None,
+    *,
+    badges: bool = True,
+    balls: Sequence[Any] = (),
+    ball_trail: Sequence[tuple[float, float]] = (),
+    ball_label: str = "BALL",
 ) -> np.ndarray:
     """Tracking drawn straight from one camera's 2D detections (no calibration needed).
 
     Colours come from the camera-local tracker ID, so a person keeps their colour while the
-    tracker follows them in that view.
+    tracker follows them in that view.  With ``badges`` every person gets a large ID number tag
+    above the box (stacked where boxes crowd together); ``balls`` are tracked ball states (anything
+    with ``center``, ``observed``, ``primary``, ``track_id``, ``bbox_xyxy``) and ``ball_trail`` the
+    recent centres of the primary ball; ``ball_label`` is what the tracked ball is called.
     """
     out = image.copy()
-    for det in people:
+    ordered = sorted(people, key=lambda d: -float(d.bbox_xyxy[3]))  # nearest (lowest) first
+    tags: dict[int, dict] = {}
+    if badges:
+        placed: list[tuple[int, int, int, int]] = []
+        for k, det in enumerate(ordered):
+            h = float(det.bbox_xyxy[3] - det.bbox_xyxy[1])
+            scale = float(np.clip(h / 95.0, 0.55, 1.5))
+            anchor = (
+                round(float((det.bbox_xyxy[0] + det.bbox_xyxy[2]) / 2)),
+                round(float(det.bbox_xyxy[1])),
+            )
+            box = _badge_box(
+                anchor,
+                str(det.local_track_id) if det.local_track_id >= 0 else "?",
+                scale,
+                out.shape,
+            )
+            _avoid(box, placed, out.shape[1])
+            tags[k] = box
+    for k, det in reversed(list(enumerate(ordered))):  # far first: near players end up on top
         color = id_color(det.local_track_id if det.local_track_id >= 0 else 0)
         pts = np.where((det.keypoints[:, 2:3] > 0), det.keypoints[:, :2], np.nan)
-        draw_skeleton(out, pts, color)
+        draw_skeleton(out, pts, color, 2, joints=False)
         x1, y1, x2, y2 = _pt(det.bbox_xyxy[:2]) + _pt(det.bbox_xyxy[2:])
         cv2.rectangle(out, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
-        tag = f"T{det.local_track_id}" if det.local_track_id >= 0 else "T?"
-        cv2.putText(
-            out, f"{tag} {det.score:.2f}", (x1, max(12, y1 - 6)),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA,
-        )  # fmt: skip
-    for e in equipment:
+        if badges:
+            _draw_badge(out, tags[k], color, False)
+        else:
+            tag = f"T{det.local_track_id}" if det.local_track_id >= 0 else "T?"
+            cv2.putText(
+                out, f"{tag} {det.score:.2f}", (x1, max(12, y1 - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA,
+            )  # fmt: skip
+    for e in equipment:  # raw ball detections: thin boxes with their score
         x1, y1, x2, y2 = _pt(e.bbox_xyxy[:2]) + _pt(e.bbox_xyxy[2:])
         color = (0, 200, 255)
-        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
         cv2.putText(
-            out, f"{e.label} {e.score:.2f}", (x1, max(12, y1 - 6)),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA,
+            out, f"{e.score:.2f}", (x2 + 2, y1), cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA
         )  # fmt: skip
+    ball_bgr = _bgr(BALL_RGB)
+    if len(ball_trail) > 1:
+        cv2.polylines(
+            out,
+            [np.round(np.asarray(ball_trail, float)).astype(np.int32)],
+            False,
+            ball_bgr,
+            2,
+            cv2.LINE_AA,
+        )
+    for b in balls:
+        cx, cy = _pt(np.asarray(b.center, float))
+        r = max(9, round(float(np.max(np.asarray(b.bbox_xyxy[2:]) - np.asarray(b.bbox_xyxy[:2])))))
+        if b.observed:
+            cv2.circle(out, (cx, cy), r + 2, (20, 20, 20), 4, cv2.LINE_AA)
+            cv2.circle(out, (cx, cy), r + 2, ball_bgr, 2, cv2.LINE_AA)
+        else:
+            ang = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+            ring = np.stack([cx + (r + 2) * np.cos(ang), cy + (r + 2) * np.sin(ang)], 1)
+            _dashed_polyline(out, ring, ball_bgr, 2)
+        if b.primary:
+            _text(
+                out,
+                f"{ball_label}{'' if b.observed else ' (predicted)'}",
+                (cx + r + 6, cy - r),
+                0.55,
+                ball_bgr,
+                1,
+            )
     if timestamp is not None:
-        cv2.putText(
-            out, f"{camera_id}  t={timestamp:7.3f}s", (8, 20),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA,
-        )  # fmt: skip
+        _text(out, f"{camera_id}  t={timestamp:7.3f}s", (8, 20), 0.5, (255, 255, 255))
     return out
 
 
