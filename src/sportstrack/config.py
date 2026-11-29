@@ -234,16 +234,24 @@ class LiveConfig:
     stale_after_s: float = 1.0  # camera silent for this long counts as offline
     reconnect_delay_s: float = 1.0
     startup_timeout_s: float = 15.0  # give up if too few cameras deliver frames within this
+    startup_grace_s: float = 2.0  # once enough cameras deliver, wait this long for the others
+    open_timeout_s: float = 8.0  # network streams: give up opening / reading after this
+    # Sources that come and go: a session that follows the connected sources looks this often for
+    # ones that connected, and lets go of one that has delivered nothing for ``retire_after_s``.
+    source_poll_s: float = 1.0
+    retire_after_s: float = 30.0
     # Display: "auto" = desktop window if possible, else the browser stream; or window/http/none.
     display: str = "auto"
     http_host: str = "127.0.0.1"  # set 0.0.0.0 to watch from another machine (no authentication!)
     http_port: int = 8080
     mosaic_tile_width: int = 640
+    mosaic_max_width: int = 1920  # the picture is never wider: more cameras -> smaller tiles
     # Recording.
     record_overlay: bool = False  # annotated video of what is displayed
     record_raw: bool = False  # untouched per-camera video + timestamp files
     overlay_codec: str = "mp4v"
     raw_codec: str = "MJPG"
+    raw_buffer_mb: int = 512  # memory all raw recorders together may hold for frames awaiting disk
 
 
 @dataclass
@@ -307,6 +315,9 @@ def validate_config(cfg: Config) -> Config:
         ),
         (0 <= cfg.live.http_port <= 65535, "live.http_port must be in 0..65535"),
         (cfg.live.mosaic_tile_width >= 64, "live.mosaic_tile_width must be >= 64"),
+        (cfg.live.mosaic_max_width >= 320, "live.mosaic_max_width must be >= 320"),
+        (cfg.live.raw_buffer_mb >= 16, "live.raw_buffer_mb must be >= 16"),
+        (cfg.live.source_poll_s > 0, "live.source_poll_s must be > 0"),
         (cfg.runtime.workers >= 1, "runtime.workers must be >= 1"),
         (cfg.runtime.max_camera_failures >= 1, "runtime.max_camera_failures must be >= 1"),
         (

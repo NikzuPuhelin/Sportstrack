@@ -83,3 +83,42 @@ export function startPolling() {
 }
 
 export function stopPolling() { polling = false; clearTimeout(timer); }
+
+
+/* ---------------------------------------------------------------- sources (connected only) */
+
+/* The sources that are connected right now: cameras, streams and files.  Polled only while
+   somebody is looking (a page, the start dialog); listeners hear about it only when it changes. */
+export const sourcesStore = { data: null };
+const sourceListeners = new Set();
+let sourceTimer = null;
+let sourceKey = "";
+
+export async function refreshSources() {
+  let data;
+  try { data = await api.get("/api/sources"); } catch { return sourcesStore.data; }
+  const key = JSON.stringify([data.sources, data.session_active]);
+  if (key !== sourceKey) {
+    sourceKey = key;
+    sourcesStore.data = data;
+    sourceListeners.forEach((fn) => fn(data));
+  }
+  return sourcesStore.data;
+}
+
+async function tickSources() {
+  if (!sourceListeners.size) { sourceTimer = null; return; }
+  if (!document.hidden) await refreshSources();
+  sourceTimer = setTimeout(tickSources, 2000);
+}
+
+/** ``fn(data)`` now and whenever the connected sources change; returns the function to stop. */
+export function watchSources(fn) {
+  sourceListeners.add(fn);
+  if (sourcesStore.data) fn(sourcesStore.data);
+  if (sourceTimer === null) { sourceTimer = setTimeout(tickSources, 0); }
+  return () => {
+    sourceListeners.delete(fn);
+    if (!sourceListeners.size) { clearTimeout(sourceTimer); sourceTimer = null; }
+  };
+}

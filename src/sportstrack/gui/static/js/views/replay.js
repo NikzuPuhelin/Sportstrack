@@ -94,9 +94,15 @@ export function mount(root, ctx, sid) {
     const t0 = an.t_start;
     const dur = Math.max(0.001, an.t_end - an.t_start);
     if (!an.frames) return fail("This session has no tracked frames.");
-    const rec = detail.videos.length ? (an.recordings?.[0] || { file: detail.videos[0], start_s: t0, fps: an.fps_est || 30 }) : null;
-    const hasVideo = !!rec;
-    const fps = rec?.fps || an.fps_est || 30;
+    /* A session can hold several overlay videos: cameras came or went (the picture changed size), or
+       recording was switched off and on.  Each begins at a marker on the timeline. */
+    const marked = (an.recordings || [])
+      .filter((r) => (!r.kind || r.kind === "overlay") && detail.videos.includes(r.file))
+      .sort((a, b) => a.start_s - b.start_s);
+    const takes = marked.length ? marked : detail.videos.length ? [{ file: detail.videos[0], start_s: t0, fps: an.fps_est || 30 }] : [];
+    const hasVideo = takes.length > 0;
+    const fps = takes[0]?.fps || an.fps_est || 30;
+    const takeAt = (abs) => takes.filter((r) => r.start_s <= abs + 0.001).pop() || takes[0];
     const ts = an.series.t.map((v) => v - t0);
     const events = (an.events || []).map((e) => ({ ...e, t: e.t - t0 }));
     const pids = Object.keys(an.players || {});
@@ -244,7 +250,8 @@ export function mount(root, ctx, sid) {
     }
 
     function drawEvents() {
-      if (!events.length) return render(eventsCard, );
+      eventsCard.hidden = !events.length;  // no events (every 2D session): no empty card
+      if (!events.length) return;
       render(eventsCard, h("div", { class: "card-head" }, h("h2", {}, "Events"), h("span", { class: "count" }, String(events.length))),
         h("div", { class: "list" }, events.slice(0, 60).map((e) => h("button", { class: "event-row", type: "button", title: "Jump to this moment", onclick: () => { pause(); setTime(Math.max(0, e.t - 1)); } },
           h("span", { class: "when" }, clock(e.t, 1)), h("span", { class: "pill pill-warn" }, EVENT_LABELS[e.type] || e.type),
@@ -288,9 +295,10 @@ export function mount(root, ctx, sid) {
     let loading = false, pending = null;
     function requestVideo(tn) {
       if (!hasVideo) return;
+      const rec = takeAt(t0 + tn);
       const vt = t0 + tn - rec.start_s;
       if (vt < -0.05) { note.textContent = "Before the recording starts"; return; }
-      const q = rec.start_s + Math.round(vt * fps) / fps;
+      const q = rec.start_s + Math.round(vt * (rec.fps || fps)) / (rec.fps || fps);
       const width = clamp(Math.round(stage.clientWidth * (window.devicePixelRatio || 1)), 320, 1600);
       const url = `${base}/video.jpg?t=${q.toFixed(4)}&w=${width}&file=${encodeURIComponent(rec.file)}`;
       if (loading) { pending = url; return; }

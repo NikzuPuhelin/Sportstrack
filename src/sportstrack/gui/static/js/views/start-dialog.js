@@ -3,14 +3,17 @@
 import { api } from "../api.js";
 import { h, render } from "../dom.js";
 import { icon } from "../icons.js";
-import { refreshSession } from "../state.js";
+import { refreshSession, refreshSources, sourcesStore, watchSources } from "../state.js";
 import { openDialog, switchEl, toast } from "../ui.js";
+import { openAddSourceDialog } from "./add-source-dialog.js";
 
 const SOURCES = [
+  ["sources", "Connected"],
   ["demo", "Demo"],
-  ["devices", "Cameras"],
   ["rig", "Rig file"],
 ];
+const KIND_LABEL = { camera: "Camera", stream: "Stream", file: "Video file" };
+const FILTER_FROM = 9;
 const SCENES = [
   ["walk", "Walking players"],
   ["football", "Football play"],
@@ -56,18 +59,28 @@ function toggleRow(title, help, checked, onChange) {
 }
 
 export async function openStartDialog(ctx, preset = {}) {
-  let prefs, devResp, info;
+  let prefs, info;
   try {
-    [prefs, devResp, info] = await Promise.all([api.get("/api/prefs"), api.get("/api/devices"), api.get("/api/info")]);
+    [prefs, info] = await Promise.all([api.get("/api/prefs"), api.get("/api/info"), refreshSources()]);
   } catch (e) {
     toast(e.message, { error: true });
     return;
   }
   const st = { ...prefs.start, ...preset };
-  let devices = devResp.devices.filter((d) => d.can_capture);
-  const chosen = new Set(st.devices.length ? st.devices : devices.map((d) => d.path));
+  if (st.source === "devices" || st.source === "auto") st.source = "sources";  // older settings
+  let connected = (sourcesStore.data?.sources || []).filter((x) => x.usable);
+  // something is connected: that is what you most likely want to track (the demo is one click away)
+  if (!preset.source && st.source === "demo" && connected.length) st.source = "sources";
+  // what was chosen last time, if it is still there; otherwise everything that is connected
+  const wanted = new Set((st.sources || []).filter((id) => connected.some((x) => x.id === id)));
+  const chosen = new Set(wanted.size ? wanted : connected.map((x) => x.id));
+  let touched = wanted.size > 0;  // until the user picks, sources that connect join the choice
   let rigResult = null;
+  let query = "";
+  let stopWatching = () => {};
 
+  let sourcesRedraw = () => {};
+  let listShown = false;  // the panel shows the list of sources (not the "nothing connected" note)
   const panel = h("div", { class: "stack" });
   const warning = h("div");
   const errorBox = h("div", { class: "hint", style: { color: "var(--danger)", flex: "1", alignSelf: "center" }, role: "alert" });
@@ -94,18 +107,47 @@ export async function openStartDialog(ctx, preset = {}) {
           stepper(st.demo_cameras, football ? 3 : 2, 8, (v) => (st.demo_cameras = v), "cameras")),
         football ? null : h("div", { class: "row-between" }, h("div", {}, h("div", { class: "label" }, "Players"), h("div", { class: "hint" }, "Walking back and forth, with a bouncing ball.")),
           stepper(st.demo_players, 1, 6, (v) => (st.demo_players = v), "players")));
-    } else if (st.source === "devices") {
-      const rows = devices.map((d) => h("label", { class: "check" },
-        h("input", { type: "checkbox", checked: chosen.has(d.path), onchange: (e) => (e.target.checked ? chosen.add(d.path) : chosen.delete(d.path)) }),
-        h("span", { class: "grow" }, h("div", { class: "label" }, d.name || d.path), h("div", { class: "hint mono" }, `${d.path}${d.driver ? ` · ${d.driver}` : ""}`))));
-      render(panel, 
-        devices.length ? h("div", { class: "stack" }, rows)
-          : h("div", { class: "banner banner-info" }, icon("camera", 18), h("div", { class: "grow" }, h("strong", {}, "No cameras found"),
-            h("span", { class: "small muted" }, "Plug one in and rescan. If Linux lists it but it cannot be opened, add your user to the video group."))),
-        h("div", {}, h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: async () => {
-          const r = await api.get("/api/devices"); devices = r.devices.filter((d) => d.can_capture);
-          devices.forEach((d) => chosen.add(d.path)); drawPanel();
-        } }, icon("refresh", 16), "Rescan")));
+    } else if (st.source === "sources") {
+      const list = h("div", { class: "source-list", role: "group", "aria-label": "Connected sources" });
+      const summary = h("span", { class: "hint" });
+      const filterBox = h("input", { class: "input", type: "search", placeholder: "Filter by name or address", "aria-label": "Filter sources", value: query,
+        oninput: (e) => { query = e.target.value.trim().toLowerCase(); drawList(); } });
+      const drawList = () => {
+        const shown = connected.filter((x) => !query || `${x.name} ${x.detail} ${x.kind}`.toLowerCase().includes(query));
+        filterBox.hidden = connected.length < FILTER_FROM;
+        summary.textContent = `${connected.length} connected · ${[...chosen].filter((id) => connected.some((x) => x.id === id)).length} chosen`;
+        render(list, ...shown.map((x) => h("label", { class: "check source-row" },
+          h("input", { type: "checkbox", checked: chosen.has(x.id), onchange: (e) => { touched = true; if (e.target.checked) chosen.add(x.id); else chosen.delete(x.id); drawList(); } }),
+          h("span", { class: "grow" }, h("div", { class: "label" }, x.name), h("div", { class: "hint mono" }, x.detail)),
+          x.in_session ? h("span", { class: "pill pill-accent" }, "In use") : null,
+          h("span", { class: "pill" }, KIND_LABEL[x.kind] || x.kind))));
+      };
+      sourcesRedraw = (data) => {
+        const before = new Set(connected.map((x) => x.id));
+        connected = data.sources.filter((x) => x.usable);
+        const now = new Set(connected.map((x) => x.id));
+        for (const id of [...chosen]) if (!now.has(id)) chosen.delete(id);  // gone: not chosen any more
+        if (!touched) for (const id of now) chosen.add(id);  // nothing picked yet: new ones join
+        else for (const id of now) if (!before.has(id) && st.follow) chosen.add(id);
+        if ((connected.length > 0) !== listShown) drawPanel();  // from nothing to something, or back
+        else drawList();
+      };
+      listShown = connected.length > 0;
+      if (connected.length) {
+        render(panel,
+          h("div", { class: "row-between" }, summary, h("div", { class: "row" },
+            h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { touched = true; connected.forEach((x) => chosen.add(x.id)); drawList(); } }, "All"),
+            h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { touched = true; chosen.clear(); drawList(); } }, "None"))),
+          filterBox, list,
+          toggleRow("Add sources that connect later", "A camera, stream or file that connects while tracking runs joins it by itself. Sources you leave unchecked now stay out.", st.follow, (v) => (st.follow = v)),
+          h("div", {}, h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => openAddSourceDialog() }, icon("plus", 16), "Add stream or file")));
+        drawList();
+      } else {
+        render(panel,
+          h("div", { class: "banner banner-info" }, icon("camera", 18), h("div", { class: "grow" }, h("strong", {}, "No sources connected"),
+            h("span", { class: "small muted" }, "Plug in a camera - it appears here by itself - or add a network stream or a video file. If Linux lists a camera but it cannot be opened, add your user to the video group."))),
+          h("div", {}, h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => openAddSourceDialog() }, icon("plus", 16), "Add stream or file")));
+      }
     } else {
       const result = h("div");
       const showResult = () => {
@@ -130,12 +172,14 @@ export async function openStartDialog(ctx, preset = {}) {
     }
   };
 
-  const dlg = openDialog((close) => {
+  const dlg = openDialog(buildDialog, { onClose: () => stopWatching() });
+  function buildDialog(close) {
     const submit = h("button", { type: "button", class: "btn btn-primary" }, icon("play", 16), "Start tracking");
     submit.addEventListener("click", async () => {
       errorBox.textContent = "";
-      const body = { ...st, devices: st.source === "devices" ? [...chosen] : st.devices };
-      if (st.source === "devices" && !body.devices.length) { errorBox.textContent = "Choose at least one camera."; return; }
+      const body = { ...st, sources: st.source === "sources" ? [...chosen] : st.sources || [] };
+      delete body.devices;
+      if (st.source === "sources" && !body.sources.length) { errorBox.textContent = "Choose at least one source."; return; }
       submit.disabled = true;
       try {
         await api.put("/api/prefs", { start: body });
@@ -161,7 +205,8 @@ export async function openStartDialog(ctx, preset = {}) {
           toggleRow("Record raw camera streams", "Untouched video per camera, for reprocessing later.", st.record_raw, (v) => (st.record_raw = v)),
           toggleRow("Detect equipment", "Ball, racket and other gear. Turn off for speed.", st.equipment, (v) => (st.equipment = v)))),
       h("div", { class: "dialog-foot" }, errorBox, h("button", { type: "button", class: "btn btn-ghost", onclick: () => close("cancel") }, "Cancel"), submit));
-  });
+  }
   drawPanel();
+  stopWatching = watchSources((data) => { if (st.source === "sources") sourcesRedraw(data); });  // sources come and go while it is open
   return dlg;
 }

@@ -23,11 +23,13 @@ import logging
 import math
 import os
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..config import Config, ConfigError, validate_config
+from ..live.sources import SavedSource
 
 logger = logging.getLogger(__name__)
 
@@ -366,8 +368,11 @@ def tunables_payload(overrides: dict[str, Any]) -> list[dict[str, Any]]:
 
 @dataclass
 class StartDefaults:
-    source: str = "demo"  # demo | auto | devices | rig
-    devices: list[str] = field(default_factory=list)
+    # demo | auto (everything connected, now and later) | sources (the ones chosen) | devices | rig
+    source: str = "demo"
+    devices: list[str] = field(default_factory=list)  # capture devices by path (older requests)
+    sources: list[str] = field(default_factory=list)  # ids of the connected sources chosen
+    follow: bool = True  # also take in sources that connect while the session runs
     rig: str = ""
     mode: str = "auto"  # auto | 3d | 2d
     record_overlay: bool = True
@@ -378,7 +383,7 @@ class StartDefaults:
     demo_scene: str = "walk"  # walk | football
 
 
-_START_SOURCES = ("demo", "auto", "devices", "rig")
+_START_SOURCES = ("demo", "auto", "sources", "devices", "rig")
 _MODES = ("auto", "3d", "2d")
 _DEMO_SCENES = ("walk", "football")
 
@@ -402,9 +407,13 @@ def validate_start(data: dict[str, Any]) -> StartDefaults:
         isinstance(x, str) and x.strip() for x in d.devices
     ):
         raise ValueError("devices must be a list of device names")
+    if not isinstance(d.sources, list) or not all(
+        isinstance(x, str) and x.strip() for x in d.sources
+    ):
+        raise ValueError("sources must be a list of source ids")
     if not isinstance(d.rig, str):
         raise ValueError("rig must be a path")
-    for key in ("record_overlay", "record_raw", "equipment"):
+    for key in ("record_overlay", "record_raw", "equipment", "follow"):
         if not isinstance(getattr(d, key), bool):
             raise ValueError(f"{key} must be true or false")
     for key, lo, hi in (("demo_cameras", 2, 8), ("demo_players", 1, 6)):
@@ -413,6 +422,8 @@ def validate_start(data: dict[str, Any]) -> StartDefaults:
             raise ValueError(f"{key} must be a whole number from {lo} to {hi}")
     if d.source == "devices" and not d.devices:
         raise ValueError("choose at least one camera")
+    if d.source == "sources" and not d.sources:
+        raise ValueError("choose at least one source")
     if d.source == "rig" and not d.rig.strip():
         raise ValueError("enter the path of a rig file")
     return d
@@ -439,6 +450,7 @@ class PrefsStore:
             "sessions_dir": self._default_sessions,
             "start": vars(StartDefaults()).copy(),
             "tracking": {},
+            "sources": [],  # saved streams / files; never sent to the browser (credentials)
         }
 
     def _load(self) -> None:
@@ -461,6 +473,15 @@ class PrefsStore:
                 self._data["start"] = vars(
                     validate_start({**self._data["start"], **raw["start"]})
                 ).copy()
+        if isinstance(raw.get("sources"), list):
+            self._data["sources"] = [
+                {"id": x["id"], "name": x["name"], "target": x["target"]}
+                for x in raw["sources"]
+                if isinstance(x, dict)
+                and all(
+                    isinstance(x.get(k), str) and x[k].strip() for k in ("id", "name", "target")
+                )
+            ]
         if isinstance(raw.get("tracking"), dict):
             good = {}
             for key, value in raw["tracking"].items():
@@ -471,13 +492,26 @@ class PrefsStore:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # may hold stream passwords
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self._data, indent=2))
         os.replace(tmp, self.path)
 
     # ------------------------------------------------------------------ access
+    def saved_sources(self) -> list[SavedSource]:
+        """The streams and files that were added (see :class:`~sportstrack.live.SourceRegistry`)."""
+        with self._lock:
+            return [SavedSource(**x) for x in self._data["sources"]]
+
+    def set_saved_sources(self, sources: Iterable[SavedSource]) -> None:
+        with self._lock:
+            self._data["sources"] = [x.to_dict() for x in sources]
+            self._save()
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             data = copy.deepcopy(self._data)
+            data.pop("sources", None)  # addresses may contain passwords: never leave the server
             data["sessions_dir_saved"] = data["sessions_dir"]
             data["sessions_dir"] = str(self.sessions_dir)
             data["sessions_dir_overridden"] = self._sessions_override is not None

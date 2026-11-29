@@ -40,9 +40,13 @@ from ..calibration import CameraModel
 from ..live import (
     CaptureSettings,
     FramePublisher,
+    SourceError,
+    SourceInfo,
+    SourceRegistry,
     SourceSpec,
     list_capture_devices,
     load_live_rig,
+    mask_target,
     probe_source,
     stream_mjpeg,
 )
@@ -152,13 +156,23 @@ class GuiApp:
         bind_host: str = "127.0.0.1",
         extra_hosts: tuple[str, ...] = (),
         session_cls=None,
+        sources: SourceRegistry | None = None,
     ):
         self.prefs = prefs or PrefsStore()
         self.publisher = FramePublisher(quality=82)
         kwargs = {"session_cls": session_cls} if session_cls else {}
         self.focus_publisher = FramePublisher(quality=88)
+        # what is connected: discovered cameras + saved streams / files; only these are ever shown
+        self._owns_sources = sources is None
+        self.sources = sources or SourceRegistry(
+            self.prefs.saved_sources(), on_saved_change=self.prefs.set_saved_sources
+        )
         self.manager = SessionManager(
-            self.prefs, self.publisher, focus_publisher=self.focus_publisher, **kwargs
+            self.prefs,
+            self.publisher,
+            focus_publisher=self.focus_publisher,
+            sources=self.sources,
+            **kwargs,
         )
         self.library = SessionLibrary(lambda: self.prefs.sessions_dir, cache_dir() / "analysis")
         self.token = token
@@ -334,6 +348,124 @@ class GuiApp:
             _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
             return Response(200, buf.tobytes(), "image/jpeg", {"Cache-Control": "no-store"})
 
+        # ---- sources: cameras, streams and files; only the connected ones are ever listed
+        def source_json(info: SourceInfo, in_session: set[str]) -> dict[str, Any]:
+            return {**info.to_dict(), "in_session": info.id in in_session}
+
+        def connected_source(sid: str) -> SourceInfo:
+            info = self.sources.get(sid)
+            if info is None:
+                raise HttpError(404, f"{sid or 'this source'} is not connected")
+            if not info.usable:
+                raise HttpError(409, info.error or "this source cannot be opened")
+            return info
+
+        @r("GET", r"/api/sources")
+        def list_sources(req):
+            self.sources.refresh_if_stale(3.0)
+            in_session = set(self.manager.source_ids())
+            return json_response(
+                {
+                    "version": self.sources.version,
+                    "sources": [source_json(s, in_session) for s in self.sources.connected()],
+                    "session_active": self.manager.active,
+                }
+            )
+
+        @r("GET", r"/api/sources/saved")
+        def saved_sources(req):
+            """Every source that was added, connected or not - for managing them, not for choosing."""
+            out = []
+            for saved in self.sources.saved():
+                info = self.sources.get_saved(saved.id)
+                out.append(
+                    {
+                        "id": saved.id,
+                        "name": saved.name,
+                        "target": mask_target(saved.target),
+                        "connected": bool(info and info.connected),
+                        "error": None if info is None or info.connected else info.error,
+                    }
+                )
+            return json_response({"sources": out})
+
+        @r("POST", r"/api/sources")
+        def add_source(req):
+            body = req.json()
+            name = body.get("name")
+            if name is not None and not isinstance(name, str):
+                raise HttpError(400, "name must be text")
+            try:
+                info = self.sources.add(str(body.get("target", "")), name)
+            except SourceError as exc:
+                raise HttpError(400, str(exc)) from exc
+            message = (
+                "Added. It is connected."
+                if info.connected
+                else "Saved, but nothing answers there right now. It will show up here as soon as it does."
+            )
+            return json_response(
+                {"source": info.to_dict(), "connected": info.connected, "message": message}, 201
+            )
+
+        @r("POST", r"/api/sources/remove")
+        def remove_source(req):
+            sid = str(req.json().get("id", ""))
+            if not self.sources.remove(sid):
+                raise HttpError(404, f"no saved source {sid!r}")
+            return json_response({"removed": True})
+
+        @r("POST", r"/api/sources/probe")
+        def probe_connected(req):
+            info = connected_source(str(req.json().get("id", "")))
+            live = self.manager.status()["cameras"].get(info.id) if self.manager.active else None
+            if live is not None:  # in use: say what it delivers, open no second connection
+                w, h = live["size"] if live["size"] else (0, 0)
+                return json_response(
+                    {
+                        "ok": True,
+                        "width": w,
+                        "height": h,
+                        "fps": live["fps"],
+                        "error": None,
+                        "in_use": True,
+                    }
+                )
+            res = probe_source(info.spec, CaptureSettings(width=0, height=0, fps=0, fourcc=""))
+            return json_response(
+                {
+                    "ok": res.ok,
+                    "width": res.size[0],
+                    "height": res.size[1],
+                    "fps": round(res.fps_measured, 1),
+                    "error": res.error,
+                    "in_use": False,
+                }
+            )
+
+        @r("GET", r"/api/sources/snapshot\.jpg")
+        def source_snapshot(req):
+            info = connected_source(req.query.get("id", ""))
+            img = self.manager.source_frame(info.id)  # a source in use: its newest picture
+            if img is None:
+                grabber = CvGrabber(info.spec, CaptureSettings(width=0, height=0, fps=0, fourcc=""))
+                try:
+                    grabber.open()
+                    for _ in range(8):  # the first frames of a webcam are often dark
+                        img = grabber.read()
+                        if img is None:
+                            break
+                except Exception as exc:
+                    raise HttpError(503, f"cannot open {info.name}: {exc}") from exc
+                finally:
+                    grabber.close()
+            if img is None:
+                raise HttpError(503, "the source delivered no picture")
+            if img.shape[1] > 960:
+                img = cv2.resize(img, (960, round(img.shape[0] * 960 / img.shape[1])))
+            _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            return Response(200, buf.tobytes(), "image/jpeg", {"Cache-Control": "no-store"})
+
         @r("POST", r"/api/rig/validate")
         def rig_validate(req):
             raw = str(req.json().get("path", "")).strip()
@@ -400,6 +532,17 @@ class GuiApp:
                 raise HttpError(409, str(exc)) from exc
             except ValueError as exc:
                 raise HttpError(400, str(exc)) from exc
+
+        @r("POST", r"/api/session/sources")
+        def session_sources(req):
+            body = req.json()
+            lists = []
+            for key in ("add", "remove"):
+                value = body.get(key, [])
+                if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+                    raise HttpError(400, f"{key} must be a list of source ids")
+                lists.append(value)
+            return json_response(self.manager.change_sources(*lists))
 
         @r("POST", r"/api/session/dismiss")
         def session_dismiss(req):
@@ -496,7 +639,19 @@ class GuiApp:
                 {"Content-Disposition": f'attachment; filename="{sid}-tables.zip"'},
             )  # fmt: skip
 
+    def start(self) -> None:
+        """Begin watching for sources that connect and disconnect (while somebody is looking)."""
+        if self._owns_sources:
+            self.sources.start(
+                active=lambda: (
+                    self.manager.active
+                    or (self.last_seen is not None and time.monotonic() - self.last_seen < 90)
+                )
+            )
+
     def close(self) -> None:
+        if self._owns_sources:
+            self.sources.close()
         self.manager.shutdown()
         self.publisher.close()
         self.focus_publisher.close()
@@ -616,6 +771,7 @@ class GuiServer:
         prefs: PrefsStore | None = None,
         extra_hosts: tuple[str, ...] = (),
         session_cls=None,
+        sources: SourceRegistry | None = None,
     ):
         self.host, self.port, self.token = host, port, token
         self.app = GuiApp(
@@ -624,6 +780,7 @@ class GuiServer:
             bind_host=host,
             extra_hosts=extra_hosts,
             session_cls=session_cls,
+            sources=sources,
         )
         self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.app, self))
         self._httpd.daemon_threads = True
@@ -637,6 +794,7 @@ class GuiServer:
         return f"{base}?token={self.token}" if self.token else base
 
     def start(self) -> str:
+        self.app.start()
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, name="gui-http", daemon=True
         )
@@ -644,6 +802,7 @@ class GuiServer:
         return self.url
 
     def serve_forever(self) -> None:
+        self.app.start()
         self._httpd.serve_forever()
 
     def stop(self) -> None:

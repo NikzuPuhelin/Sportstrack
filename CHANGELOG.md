@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.7.0
+
+The GUI tracks and records real video inputs - cameras, network streams and video files - any number of them,
+and shows only the ones that are connected.
+
+- **Sources** (`sportstrack.live.sources`): one registry for V4L2 cameras (found by themselves), network streams
+  (`rtsp`, `rtsps`, `rtmp`, `http`, `https`) and video files. A source is *connected* when the file exists or the
+  host accepts a TCP connection - cheap checks, never a full RTSP session on a stream somebody else may be
+  watching - polled slowly while a source is up and quickly while it is not. Only connected sources are listed.
+  Targets that could read something else (`file://`, FFmpeg pseudo-inputs, `udp`) are refused, and a password in a
+  stream address is masked in every message, log and API answer. `sportstrack sources [--all] [--json]`.
+- **Any number of sources in a 2D session, joining and leaving while it runs.** `LiveCapture` adds and removes
+  cameras at any time; every camera is scheduled on its own (the newest picture not yet tracked, no skew
+  between cameras), so a slow stream does not hold the others back. `LiveSession.add_source` / `remove_source` /
+  `available_sources` / `camera_status` / `latest_frame`; with `follow` (the default when no rig or device list is
+  given) a supervisor takes in sources that connect and lets go of ones gone for `live.retire_after_s`. 3D rig
+  sessions keep their fixed, synchronised cameras. `live --saved` adds the GUI's saved sources, `live --no-follow`
+  keeps the starting set.
+- **The picture shows connected sources only**: a camera that stops delivering simply leaves it (no empty "no
+  signal" tile), the tiles shrink to stay within `live.mosaic_max_width`, and an idle session shows a waiting
+  panel. **Recording follows the set**: each source gets its own raw file and timestamps from the moment it
+  joins (all raw recorders share `live.raw_buffer_mb` of memory - past it frames are left out of the recording, never
+  held up in capture), and the annotated video continues in a new numbered file when the picture size has changed
+  for a second; the previous file is held up to the new file's first frame, so the files together cover the whole
+  session. The log gets `{"type": "camera", "event": "added" | "removed" | "gone"}` records and the `end` record lists
+  every camera that took part (`TrackingLog.camera_events()`, `.cameras`).
+- **One detection model for any number of cameras** (`sportstrack.detection.shared`): `YOLO.track` keeps a private
+  copy of the weights per tracker, so memory grew with every camera. The weights are now loaded once per file and
+  shared; every camera still has its own tracker (BoT-SORT / ByteTrack, own IDs), and the cameras of one frame set
+  go through the model in one batched pass. Equal to the old per-camera models on real weights; set-ups it cannot
+  reproduce (appearance re-identification, SAHI tiling) fall back to a model per camera. A camera whose detector
+  fails is isolated and counted instead of stopping the session.
+- **GUI.** The Cameras page is now **Sources**: connected cameras, streams and files, with *Check*, *Preview* and
+  *Remove* per source and **Add stream or file** (the address is validated and the answer says plainly whether the source is connected right now). Saved sources live in
+  `gui.json` (mode 0600) and are never sent to the browser; Settings can list the ones that are not connected so
+  they can be managed. The start dialog offers *Connected* (its default whenever something is connected), a source
+  that connects while a session runs is offered on the Live page with *Add* - or joins by itself - and every
+  source has *Remove*; camera tabs, health and the mosaic only list sources that deliver. New API: `GET /api/sources`,
+  `GET /api/sources/saved`, `POST /api/sources`, `POST /api/sources/remove`, `POST /api/sources/probe`,
+  `GET /api/sources/snapshot.jpg`, `POST /api/session/sources`.
+- **Replay follows the video across files**: a recording that continued in a new file (a source joined or left, or
+  recording was switched off and on) used to show "No picture" after the first file. The server now picks the overlay
+  file that covers the moment, one frame past a file's end counts as its last frame, and the page chooses the file
+  by time. A session without events no longer shows an empty "Events" card.
+- **Real inputs, end to end.** A video file and an HTTP MJPEG stream that came up while the file was tracked were
+  started, recorded (annotated + raw), tracked with real YOLOv8 weights and replayed through the GUI backend and in
+  Chromium: the stream's tile appeared when it connected and went when it did, the recording continued in three
+  files that Replay plays as one, and the log, raw files and summary agree frame for frame. About 1.3 tracked frames
+  per second on a 4-core CPU for two sources. Not verified here: RTSP (same OpenCV/FFmpeg path as HTTP, TCP
+  transport, open/read time-outs set) and real V4L2 hardware.
+- New `live` settings: `startup_grace_s`, `open_timeout_s`, `source_poll_s`, `retire_after_s`, `mosaic_max_width`,
+  `raw_buffer_mb`. Tests: 129 new ones (620 in all) - registry, dynamic sessions, shared detection (including equivalence
+  on stand-ins for the Ultralytics predictor), the sources API, the CLI, recorder roll-over, multi-file Replay - and the
+  Chromium test grew to 16 steps (plugging cameras in and out, taking a source into a running session, Replay across
+  files).
+
 ## 0.6.0
 
 Track a video file - people and the ball - into plain text, and the first run on real footage.

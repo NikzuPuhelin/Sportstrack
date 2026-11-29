@@ -10,6 +10,7 @@ re-opened automatically with back-off while the rest of the rig keeps running.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -49,6 +50,7 @@ class CaptureSettings:
     max_read_failures: int = 5  # consecutive failed reads before the device is re-opened
     loop_files: bool = False  # restart file sources at EOF (testing without cameras)
     realtime_files: bool = True  # pace file sources at their native fps
+    open_timeout_s: float = 8.0  # network streams: a host that does not answer must not hang us
 
 
 class FrameGrabber(Protocol):
@@ -83,7 +85,7 @@ class CvGrabber:
     def open(self) -> None:
         s = self.settings
         backend = cv2.CAP_V4L2 if self.spec.v4l2 else cv2.CAP_ANY
-        cap = cv2.VideoCapture(self.spec.target, backend)
+        cap = self._open(backend)
         if not cap.isOpened():
             cap.release()
             raise CaptureOpenError(f"cannot open {self.spec.label}")
@@ -105,6 +107,24 @@ class CvGrabber:
         )
         self._cap = cap
         self._next_due = time.monotonic()
+
+    def _open(self, backend: int) -> cv2.VideoCapture:
+        target = self.spec.target
+        is_url = isinstance(target, str) and "://" in target
+        if is_url and str(target).startswith(("rtsp://", "rtsps://")):
+            # UDP loses packets and is often blocked; TCP is what cameras are used with
+            os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+        if is_url and self.settings.open_timeout_s > 0:
+            ms = int(self.settings.open_timeout_s * 1000)
+            try:
+                return cv2.VideoCapture(
+                    target,
+                    backend,
+                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, ms, cv2.CAP_PROP_READ_TIMEOUT_MSEC, ms],
+                )
+            except (TypeError, cv2.error):  # an OpenCV without the parameter list
+                pass
+        return cv2.VideoCapture(target, backend)
 
     def read(self) -> np.ndarray | None:
         cap = self._cap
@@ -295,15 +315,24 @@ class CameraStream:
 
 class LiveCapture:
     """A set of cameras that share one wake-up condition (so a consumer can sleep until *any*
-    camera delivers a frame instead of polling)."""
+    camera delivers a frame instead of polling).  Cameras can be added and removed while it runs;
+    ``streams`` is always a consistent snapshot, so readers never see the set change under them."""
 
-    def __init__(self, streams: Mapping[str, CameraStream]):
-        if not streams:
+    def __init__(self, streams: Mapping[str, CameraStream] = (), *, allow_empty: bool = False):
+        if not streams and not allow_empty:
             raise ValueError("LiveCapture needs at least one camera")
-        self.streams = dict(streams)
+        self._streams: dict[str, CameraStream] = dict(streams)
+        self._lock = threading.RLock()
+        self._started = False
         self.cond = threading.Condition()
-        for s in self.streams.values():
+        for s in self._streams.values():
             s._cond = self.cond
+
+    @property
+    def streams(self) -> dict[str, CameraStream]:
+        """The cameras right now (a copy: adding / removing never disturbs a loop over it)."""
+        with self._lock:
+            return dict(self._streams)
 
     @classmethod
     def from_sources(
@@ -327,13 +356,38 @@ class LiveCapture:
         )
 
     def start(self) -> None:
-        for s in self.streams.values():
+        with self._lock:
+            self._started = True
+            streams = list(self._streams.values())
+        for s in streams:
             s.start()
 
+    def add(self, stream: CameraStream) -> None:
+        """Take a camera in (started at once when the capture is running)."""
+        with self._lock:
+            if stream.camera_id in self._streams:
+                raise ValueError(f"camera {stream.camera_id!r} is already part of the capture")
+            stream._cond = self.cond
+            self._streams[stream.camera_id] = stream
+            started = self._started
+        if started:
+            stream.start()
+
+    def remove(self, camera_id: str, timeout: float = 3.0) -> CameraStream | None:
+        """Stop a camera and let it go; ``None`` if there is no such camera."""
+        with self._lock:
+            stream = self._streams.pop(camera_id, None)
+        if stream is not None:
+            stream.stop(timeout)
+        return stream
+
     def stop(self) -> None:
-        for s in self.streams.values():
+        with self._lock:
+            self._started = False
+            streams = list(self._streams.values())
+        for s in streams:
             s._stop.set()
-        for s in self.streams.values():
+        for s in streams:
             s.stop()
 
     def wait(self, timeout: float) -> None:

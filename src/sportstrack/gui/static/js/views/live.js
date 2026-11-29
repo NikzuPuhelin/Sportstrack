@@ -46,6 +46,7 @@ export function mount(root, ctx) {
   const camBar = h("div", { class: "segmented cam-bar", role: "group", "aria-label": "Camera view", hidden: true });
   const k = { fps: kpi("Tracking rate", "fps"), players: kpi("Players"), objects: kpi("Objects"), time: kpi("Elapsed") };
   const camsCard = h("section", { class: "card" });
+  const availCard = h("section", { class: "card", hidden: true });
   const playersCard = h("section", { class: "card" });
   const eventsCard = h("section", { class: "card" });
   const mapHost = h("div", { class: "fieldmap" });
@@ -62,7 +63,7 @@ export function mount(root, ctx) {
     banners,
     h("div", { class: "live-grid" },
       h("div", { class: "stack" }, camBar, stage, h("div", { class: "kpis" }, k.fps.el, k.players.el, k.objects.el, k.time.el), mapCard),
-      h("aside", { class: "stack" }, camsCard, playersCard, eventsCard)));
+      h("aside", { class: "stack" }, camsCard, availCard, playersCard, eventsCard)));
 
   const keys = {};
   const changed = (name, value) => { const s = JSON.stringify(value); if (keys[name] === s) return false; keys[name] = s; return true; };
@@ -164,6 +165,16 @@ export function mount(root, ctx) {
     camBar.hidden = !show;
     if (!show || !changed("cambar", [ids, s.focus])) return;
     const pick = (camera) => act(() => api.post("/api/session/focus", { camera }));
+    if (ids.length > 6) {  // many cameras: a menu instead of a row of buttons
+      camBar.className = "cam-select";
+      camBar.removeAttribute("role");
+      render(camBar, h("select", { class: "select", "aria-label": "Camera view", style: { width: "auto", minWidth: "220px" }, onchange: (e) => pick(e.target.value || null) },
+        h("option", { value: "", selected: !s.focus }, `All ${ids.length} cameras tiled`),
+        ...ids.map((id) => h("option", { value: id, selected: s.focus === id }, `${id} at full size`))));
+      return;
+    }
+    camBar.className = "segmented cam-bar";
+    camBar.setAttribute("role", "group");
     render(camBar,
       h("button", { type: "button", "aria-pressed": String(!s.focus), onclick: () => pick(null), title: "All cameras tiled" }, "All cameras"),
       ...ids.map((id) => h("button", { type: "button", "aria-pressed": String(s.focus === id), onclick: () => pick(id), title: `${id} at full size - every ID tag readable` }, id)));
@@ -183,14 +194,33 @@ export function mount(root, ctx) {
 
   function drawCameras(s) {
     const cams = Object.entries(s.cameras || {});
-    if (!changed("cams", cams.map(([id, c]) => [id, c.status, Math.round(c.fps), c.size, c.reconnects, c.error]))) return;
-    render(camsCard, 
-      h("div", { class: "card-head" }, h("h2", {}, "Cameras"), cams.length ? h("span", { class: "count" }, `${cams.filter(([, c]) => c.status === "online").length}/${cams.length} online`) : null),
-      cams.length ? h("div", { class: "list" }, cams.map(([id, c]) => h("div", { class: "cam-row" },
-        h("span", { class: `dot ${c.status === "online" ? "dot-ok" : c.status === "offline" ? "dot-danger" : "dot-warn"}`, title: c.status }),
-        h("div", { class: "grow" }, h("div", { class: "name" }, id), h("div", { class: "sub mono", title: c.error || c.device }, c.error || c.device || "")),
-        h("div", { class: "stats" }, h("b", {}, c.fps ? `${c.fps.toFixed(0)} fps` : c.status), c.size && c.size[0] ? `${c.size[0]}×${c.size[1]}` : ""))))
-        : h("p", { class: "empty-inline" }, "Cameras appear here once a session is running."));
+    const canChange = !!s.can_change_sources && s.state === "live";
+    if (!changed("cams", [cams.map(([id, c]) => [id, c.status, Math.round(c.fps), c.size, c.reconnects, c.error]), canChange])) return;
+    const row = ([id, c]) => h("div", { class: `cam-row${canChange ? " has-x" : ""}` },
+      h("span", { class: `dot ${c.status === "online" ? "dot-ok" : c.status === "offline" ? "dot-danger" : "dot-warn"}`, title: c.status }),
+      h("div", { class: "grow" }, h("div", { class: "name" }, id), h("div", { class: "sub mono", title: c.error || c.device }, c.error || c.device || "")),
+      h("div", { class: "stats" }, h("b", {}, c.fps ? `${c.fps.toFixed(0)} fps` : c.status), c.size && c.size[0] ? `${c.size[0]}×${c.size[1]}` : ""),
+      canChange ? h("button", { type: "button", class: "btn btn-ghost btn-sm btn-icon", title: `Take ${id} out of the session`, "aria-label": `Remove ${id}`,
+        onclick: () => act(() => api.post("/api/session/sources", { remove: [id] })) }, icon("x", 16)) : null);
+    render(camsCard,
+      h("div", { class: "card-head" }, h("h2", {}, "Cameras"), cams.length ? h("span", { class: "count" }, `${cams.length} connected`) : null),
+      cams.length ? h("div", { class: `list${cams.length > 8 ? " scroll" : ""}` }, cams.map(row))
+        : h("p", { class: "empty-inline" }, s.state === "live" ? "Waiting for a source to connect…" : "Cameras appear here once a session is running."));
+  }
+
+  function drawAvailable(s) {
+    const list = s.can_change_sources && s.state === "live" ? s.available || [] : [];
+    availCard.hidden = !list.length;
+    if (!list.length || !changed("avail", list)) return;
+    const add = (ids) => act(() => api.post("/api/session/sources", { add: ids }));
+    render(availCard,
+      h("div", { class: "card-head" }, h("h2", {}, "Connected, not in this session"),
+        list.length > 1 ? h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => add(list.map((a) => a.id)) }, `Add all ${list.length}`) : null),
+      h("div", { class: `list${list.length > 8 ? " scroll" : ""}` }, list.map((a) => h("div", { class: "cam-row has-x avail-row" },
+        h("span", { class: "dot dot-ok", title: "connected" }),
+        h("div", { class: "grow" }, h("div", { class: "name" }, a.name), h("div", { class: "sub mono" }, a.detail || a.kind)),
+        h("div", { class: "stats" }, h("b", {}, a.kind)),
+        h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => add([a.id]) }, icon("plus", 16), "Add")))));
   }
 
   function drawPlayers(s) {
@@ -249,7 +279,7 @@ export function mount(root, ctx) {
     if (!s) return;
     if (lastState && lastState !== s.state && lastState === "live" && s.state === "idle") toast("Session saved");
     lastState = s.state;
-    drawPill(s); drawActions(s); drawBanners(s); drawCamBar(s); drawStage(s); drawKpis(s); drawCameras(s); drawPlayers(s); drawMap(s); drawEvents(s);
+    drawPill(s); drawActions(s); drawBanners(s); drawCamBar(s); drawStage(s); drawKpis(s); drawCameras(s); drawAvailable(s); drawPlayers(s); drawMap(s); drawEvents(s);
   }
 
   const offSession = onSession(update);

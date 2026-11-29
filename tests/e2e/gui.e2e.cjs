@@ -5,6 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 const BASE = process.argv[2];
+const readWorld = () => JSON.parse(fs.readFileSync(JSON.parse(process.argv[3] || "{}").world, "utf8"));
+const changeWorld = (fn) => { const w = readWorld(); fn(w); fs.writeFileSync(JSON.parse(process.argv[3] || "{}").world, JSON.stringify(w)); };
 const FIX = JSON.parse(process.argv[3] || "{}");
 const SHOTS = process.argv[4] || "";
 const results = [];
@@ -20,6 +22,13 @@ async function step(name, fn) {
   } catch (e) {
     results.push({ name, ok: false, error: String(e && e.message || e) });
     console.log(`FAIL ${name}: ${e && e.message || e}`);
+    if (global.__page) {  // what the person would have seen
+      try {
+        console.log("  page text:", (await global.__page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 900));
+        if (SHOTS) await global.__page.screenshot({ path: `${SHOTS}/fail-${results.length}.png`, fullPage: true });
+      } catch { /* the page is gone */ }
+    }
+    if (global.__page) await global.__page.evaluate(() => document.querySelectorAll("dialog[open]").forEach((d) => d.close())).catch(() => {});  // do not take the next step down with it
   }
 }
 
@@ -36,6 +45,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   const page = await ctx.newPage();
+  global.__page = page;
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) problems.push(`console.error: ${m.text()}`); });
   page.on("response", (r) => { if (r.status() >= 400) badResponses.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`); });
@@ -89,23 +99,69 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.waitForSelector(".toast.error");  // out of range: the server's message is shown
   });
 
-  await step("cameras: devices can be checked and previewed", async () => {
-    await page.click(".rail-link[data-nav=cameras]");
+  await step("sources: the connected ones can be checked and previewed", async () => {
+    await page.click(".rail-link[data-nav=sources]");
     await page.waitForSelector(".device");
+    assert.equal(await page.locator("h1").innerText(), "Sources");
     assert.match(await page.locator(".device").first().innerText(), /Fake Cam/);
     assert.match(await page.locator(".device").nth(1).innerText(), /permission denied/);
+    assert.ok(await page.locator(".device").nth(1).locator("button:has-text('Check')").isDisabled());  // cannot be opened
     await page.locator(".device").first().locator("button:has-text('Check')").click();
     await page.waitForSelector(".device .pill-ok");
     assert.match(await page.locator(".device .pill-ok").first().innerText(), /1280×720/);
     await page.locator(".device").first().locator("button:has-text('Preview')").click();
     await page.waitForFunction(() => { const i = document.querySelector(".device-preview img"); return i && i.naturalWidth > 0; });
-    await shot("cameras");
+    await shot("sources");
+  });
+
+  const stream = "rtsp://door.local/live";
+  const listed = (name) => page.waitForFunction((n) => [...document.querySelectorAll(".device .name")].some((e) => e.innerText === n), name, { timeout: 15000 });
+  const unlisted = (name) => page.waitForFunction((n) => ![...document.querySelectorAll(".device .name")].some((e) => e.innerText === n), name, { timeout: 15000 });
+
+  await step("sources: a stream is added, and is shown only while it is connected", async () => {
+    await page.click("button:has-text('Add stream or file')");
+    await page.waitForSelector("dialog .dialog");
+    await page.fill("#src-target", "file:///etc/passwd");  // refused, with the reason
+    await page.click("dialog .btn-primary");
+    await page.waitForFunction(() => /not supported/.test(document.querySelector("dialog [role=alert]").innerText));
+    await page.fill("#src-target", stream);
+    await page.fill("#src-name", "Front door");
+    await page.click("dialog .btn-primary");
+    await page.waitForSelector(".toast:has-text('nothing answers')");  // saved, but not there right now
+    await page.waitForSelector("dialog", { state: "detached" });
+    assert.equal(await page.locator(".device").count(), 2);  // ... so it is not listed at all
+    changeWorld((w) => w.up.push(stream));  // it comes up
+    await listed("Front door");
+    assert.equal(await page.locator(".device").count(), 3);
+    assert.match(await page.locator(".device", { hasText: "Front door" }).innerText(), /Stream/);
+    changeWorld((w) => { w.up = []; });  // ... and goes away again: it disappears by itself
+    await unlisted("Front door");
+    assert.equal(await page.locator(".device").count(), 2);
+    changeWorld((w) => w.up.push(stream));
+    await listed("Front door");
+    await shot("sources-stream");
+  });
+
+  await step("sources: a camera plugged in or out appears and disappears by itself", async () => {
+    changeWorld((w) => w.cameras.push({ id: "video2", name: "Second cam", path: "/dev/video2", usable: true }));
+    await listed("Second cam");
+    assert.equal(await page.locator(".device").count(), 4);
+    changeWorld((w) => { w.cameras = w.cameras.filter((c) => c.id !== "video2"); });
+    await unlisted("Second cam");
+    assert.equal(await page.locator(".device").count(), 3);
+    // a saved source can be forgotten
+    await page.locator(".device", { hasText: "Front door" }).locator("button:has-text('Remove')").click();
+    await unlisted("Front door");
+    assert.equal(await page.locator(".device").count(), 2);
+    changeWorld((w) => { w.up = []; });
   });
 
   await step("live: start the demo from the dialog, watch, record, stop", async () => {
     await page.click(".rail-link[data-nav=live]");
     await page.getByRole("button", { name: "Start tracking" }).first().click();
     await page.waitForSelector("dialog .dialog");
+    assert.match(await page.locator("dialog .source-row").first().innerText(), /Fake Cam/);  // connected sources come first
+    await page.click("dialog button:has-text('Demo')");
     // the demo comes in two scenes; the football play wants more cameras and has no player count
     await page.click("dialog button:has-text('Football play')");
     assert.equal(await page.locator("dialog .stepper output").first().innerText(), "6");
@@ -121,7 +177,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.waitForSelector(".stage img", { timeout: 30000 });
     await page.waitForFunction(() => { const i = document.querySelector(".stage img"); return i && i.naturalWidth > 0; }, null, { timeout: 30000 });
     await page.waitForFunction(() => /Live · 3D/.test(document.querySelector(".pill").innerText), null, { timeout: 20000 });
-    await page.waitForFunction(() => document.querySelectorAll(".cam-row").length === 2);
+    await page.waitForFunction(() => document.querySelectorAll(".cam-row:not(.avail-row)").length === 2);
     await page.waitForFunction(() => document.querySelectorAll(".player-row").length === 1, null, { timeout: 20000 });
     // the field map: a card with a canvas that actually draws the players, and a legend
     await page.waitForSelector(".fieldmap canvas", { timeout: 20000 });
@@ -153,15 +209,57 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.locator(".page-actions .btn-danger").click();
     await page.waitForSelector(".stage-empty", { timeout: 30000 });
     await page.waitForSelector(".banner-info:has-text('Last session saved')");
-    assert.equal((await (await page.request.get(`${BASE}/api/sessions`)).json()).sessions.length, 2);
+    assert.ok((await (await page.request.get(`${BASE}/api/sessions`)).json()).sessions.length >= 2);
+  });
+
+  await step("live: track connected sources, take one in that connects, let one go, survive an unplug", async () => {
+    const added = await page.request.post(`${BASE}/api/sources`, { data: { target: stream, name: "Front door" } });
+    assert.equal(added.status(), 201);
+    changeWorld((w) => w.up.push(stream));
+    await page.click(".rail-link[data-nav=live]");
+    await page.getByRole("button", { name: "Start tracking" }).first().click();
+    await page.waitForSelector("dialog .dialog");
+    await page.waitForFunction(() => document.querySelectorAll("dialog .source-row").length === 2);
+    assert.match(await page.locator("dialog .source-row").nth(1).innerText(), /Front door/);  // only what is connected is listed
+    await page.locator("dialog .source-row").nth(1).locator("input").uncheck();
+    // a camera that is plugged in while the dialog is open shows up in it by itself
+    changeWorld((w) => w.cameras.push({ id: "video2", name: "Second cam", path: "/dev/video2", usable: true }));
+    await page.waitForFunction(() => document.querySelectorAll("dialog .source-row").length === 3, null, { timeout: 15000 });
+    await page.locator("dialog .source-row", { hasText: "Second cam" }).locator("input").uncheck();
+    await page.locator("dialog .row-between", { hasText: "Add sources that connect later" }).locator("input[type=checkbox]").uncheck();
+    await shot("start-dialog-sources");
+    await page.click("dialog .btn-primary");
+    await page.waitForFunction(() => /Live · 2D/.test(document.querySelector(".pill").innerText), null, { timeout: 30000 });
+    const inSession = () => page.evaluate(() => [...document.querySelectorAll(".cam-row:not(.avail-row) .name")].map((e) => e.innerText));
+    await page.waitForFunction(() => document.querySelectorAll(".cam-row:not(.avail-row)").length === 1 && !!document.querySelector(".stage img"), null, { timeout: 20000 });
+    assert.deepEqual(await inSession(), ["video0"]);
+    // the others are connected but not in the session: they are offered, one click takes them in
+    await page.waitForSelector(".card:has-text('Connected, not in this session')");
+    assert.equal(await page.locator(".avail-row").count(), 2);
+    await shot("live-sources");
+    await page.locator(".avail-row", { hasText: "Second cam" }).locator("button:has-text('Add')").click();
+    await page.waitForFunction(() => [...document.querySelectorAll(".cam-row:not(.avail-row) .name")].some((e) => e.innerText === "video2"), null, { timeout: 20000 });
+    assert.equal(await page.locator(".avail-row").count(), 1);  // only the stream is still on offer
+    await page.waitForFunction(() => document.querySelectorAll(".cam-bar button").length === 3, null, { timeout: 10000 });  // All + the two
+    // let it go again: its row disappears, and it is offered again (it is still connected)
+    await page.locator("button[aria-label='Remove video2']").click();
+    await page.waitForFunction(() => document.querySelectorAll(".cam-row:not(.avail-row)").length === 1 && document.querySelectorAll(".avail-row").length === 2, null, { timeout: 20000 });
+    // the only camera is unplugged: nothing to show, said plainly - and it carries on when it is back
+    changeWorld((w) => { w.cameras = w.cameras.filter((c) => c.id === "video5" || c.id === "video2"); });
+    await page.waitForFunction(() => /Waiting for a source to connect/.test(document.body.innerText), null, { timeout: 20000 });
+    changeWorld((w) => w.cameras.unshift({ id: "video0", name: "Fake Cam", path: "/dev/video0", usable: true }));
+    await page.waitForFunction(() => [...document.querySelectorAll(".cam-row:not(.avail-row) .name")].some((e) => e.innerText === "video0"), null, { timeout: 30000 });
+    await page.locator(".page-actions .btn-danger").click();
+    await page.waitForSelector(".banner-info:has-text('Last session saved')", { timeout: 30000 });
+    changeWorld((w) => { w.cameras = w.cameras.filter((c) => c.id !== "video2"); w.up = []; });
   });
 
   await step("sessions: list, filter and search", async () => {
     await page.click(".rail-link[data-nav=sessions]");
     await page.waitForSelector(".session-row");
-    assert.equal(await page.locator(".session-row").count(), 2);
+    assert.equal(await page.locator(".session-row").count(), 4);  // the 2D demo, the 3D demo, the connected sources, the one whose video went on in new files
     await page.click(".toolbar .segmented button:has-text('2D')");
-    assert.equal(await page.locator(".session-row").count(), 1);
+    assert.equal(await page.locator(".session-row").count(), 3);
     await page.click(".toolbar .segmented button:has-text('3D')");
     assert.equal(await page.locator(".session-row").count(), 1);
     assert.ok(await page.locator(".session-row .thumb img").count() >= 1);
@@ -169,7 +267,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.waitForSelector("text=No sessions match.");
     await page.fill("input[type=search]", "");
     await page.click(".toolbar .segmented button:has-text('All')");
-    assert.equal(await page.locator(".session-row").count(), 2);
+    assert.equal(await page.locator(".session-row").count(), 4);
     await shot("sessions");
   });
 
@@ -233,6 +331,23 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await shot("replay-2d");
   });
 
+  await step("replay: a recording that went on in new files (cameras came and went) plays through", async () => {
+    await page.goto(`${BASE}/#/sessions/${FIX.rolled}`);
+    await page.waitForSelector(".replay-grid", { timeout: 30000 });
+    const seek = (t) => page.evaluate((v) => { const s = document.querySelector(".scrub input"); s.value = String(v); s.dispatchEvent(new Event("input", { bubbles: true })); }, t);
+    const widthIs = (w) => page.waitForFunction((want) => { const i = document.querySelector(".replay-stage img"); return i && i.naturalWidth === want; }, w, { timeout: 20000 });
+    await widthIs(64);  // one camera: the first file
+    await seek(2.2);
+    await widthIs(128);  // the second camera connected: the video went on in a second file
+    await seek(0.4);
+    await widthIs(64);  // and back
+    await seek(4.4);  // recording was switched off for a while
+    await page.waitForFunction(() => /No picture at this time/.test(document.querySelector(".stage-note").textContent), null, { timeout: 20000 });
+    await seek(5.3);
+    await widthIs(128);  // the third file
+    await page.waitForFunction(() => document.querySelector(".stage-note").textContent === "", null, { timeout: 20000 });
+  });
+
   await step("unknown sessions fail politely", async () => {
     await page.goto(`${BASE}/#/sessions/does_not_exist`);
     await page.waitForSelector(".banner-danger");
@@ -241,7 +356,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
 
   await step("small screens: bottom navigation and no sideways scrolling", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const hash of ["#/live", "#/sessions", "#/cameras", "#/settings"]) {
+    for (const hash of ["#/live", "#/sessions", "#/sources", "#/settings"]) {
       await page.goto(`${BASE}/${hash}`);
       await page.waitForTimeout(700);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -259,7 +374,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
   });
 
   await step("accessibility basics: every control has a name", async () => {
-    for (const hash of ["#/live", "#/sessions", "#/cameras", "#/settings"]) {
+    for (const hash of ["#/live", "#/sessions", "#/sources", "#/settings"]) {
       await page.goto(`${BASE}/${hash}`);
       await page.waitForTimeout(600);
       const unnamed = await page.evaluate(() => [...document.querySelectorAll("button, a[href], input, select")].filter((el) => {
@@ -274,7 +389,12 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
 
   await step("no script errors, and no HTTP errors except the ones provoked on purpose", async () => {
     assert.deepEqual(problems, []);
-    assert.deepEqual(badResponses, ["400 PUT /api/tunables", "404 GET /api/sessions/does_not_exist"]);
+    assert.deepEqual(badResponses, [
+      "400 PUT /api/tunables",
+      "400 POST /api/sources",
+      `404 GET /api/sessions/${FIX.rolled}/video.jpg`,  // the stretch where recording was switched off
+      "404 GET /api/sessions/does_not_exist",
+    ]);
   });
 
   await browser.close();

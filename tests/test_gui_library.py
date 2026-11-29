@@ -30,6 +30,7 @@ from sportstrack.types import (
 )
 
 from .conftest import make_equipment, make_player
+from .live_helpers import write_rolled_session
 
 FPS = 30.0
 
@@ -426,6 +427,40 @@ def test_video_frames_follow_the_recording_markers(library):
     for k in range(5):
         assert library.video_frame("20261001_100000", start + 0.2 + k / 30.0)
     assert library.video_frame("20261001_100000", start + 0.1)
+
+
+def test_replay_takes_each_picture_from_the_overlay_video_that_was_running(tmp_path):
+    """Cameras that connect while recording continue the overlay in a new file, and recording can
+    be switched off and on: every picture comes from the file that covers that moment."""
+    root = tmp_path / "s"
+    marks = write_rolled_session(root / "20261003_100000")
+    assert [m["file"] for m in marks] == ["overlay_001.mp4", "overlay_002.mp4", "overlay_003.mp4"]
+    library = SessionLibrary(root)
+    detail = library.detail("20261003_100000")
+    assert detail["videos"] == [m["file"] for m in marks]
+
+    def look(t, **kw):
+        """(width, grey) of the picture at ``t`` - the grey to the nearest of the three used."""
+        jpeg = library.video_frame("20261003_100000", t, **kw)
+        if jpeg is None:
+            return None
+        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        return img.shape[1], min((60, 120, 200), key=lambda g: abs(g - float(img.mean())))
+
+    assert look(-1.0) is None  # before the recording
+    assert look(0.3) == (64, 60)  # the first file: one camera
+    assert look(1.9) == (64, 200)  # still the first file, which was held up to the cut
+    assert look(1.99) == (64, 200)  # within a frame of the cut
+    assert look(2.2) == (128, 200)  # the second one, after the second camera connected
+    assert look(3.5) == (128, 200)
+    assert look(4.4) is None  # recording was off
+    assert look(5.2) == (128, 120)  # the third file
+    assert look(99.0) is None
+    # a file can still be asked for by name
+    assert look(0.3, name="overlay_002.mp4") is None  # (before that file begins)
+    assert look(2.2, name="overlay_002.mp4") == (128, 200)
+    # ... and a stranger's file name changes nothing
+    assert look(5.2, name="../../etc/passwd") == (128, 120)
 
 
 def test_thumbnails(library):

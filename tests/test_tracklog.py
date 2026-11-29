@@ -333,3 +333,53 @@ def test_ball_tracks_survive_the_2d_log_and_are_absent_when_there_are_none(tmp_p
     assert np.allclose(back.velocity, [300, -120]) and back.score == pytest.approx(0.42)
     assert "ball_tracks" not in frame2d_to_dict(_frame2d())["cameras"]["cam"]
     assert frame2d_from_dict(frame2d_to_dict(_frame2d())).cameras["cam"].ball_tracks == []
+
+
+def test_cameras_that_join_while_the_session_runs_are_known_to_the_reader(tmp_path):
+    w = JsonlExporter(
+        tmp_path / "t.jsonl",
+        build_metadata(Config(), ["cam1"], 30.0),
+        mode="2d",
+        cameras={"cam1": {"device": "/dev/video0"}},
+    )
+    w.write(_frame2d(0))
+    w.write_event(
+        "camera", {"event": "added", "id": "late", "device": "rtsp://h/x", "start_s": 1.5}
+    )
+    w.set_cameras({"cam1": {"device": "/dev/video0"}, "late": {"device": "rtsp://h/x"}})
+    w.write(_frame2d(1))
+    w.write_event("camera", {"event": "removed", "id": "cam1", "start_s": 2.0})
+    w.close()
+    log = TrackingLog(tmp_path / "t.jsonl")
+    assert log.camera_ids == ["cam1", "late"]
+    assert log.cameras["late"]["device"] == "rtsp://h/x" and "cam1" in log.cameras
+    assert [(e["event"], e["id"]) for e in log.camera_events()] == [
+        ("added", "late"),
+        ("removed", "cam1"),
+    ]
+    assert len(list(log.frames2d())) == 2  # events are not frames
+    assert log.end_record()["closed_cleanly"]
+
+
+def test_a_crashed_session_still_lists_the_cameras_it_started_with(tmp_path):
+    w = JsonlExporter(
+        tmp_path / "t.jsonl",
+        build_metadata(Config(), ["cam1"], 30.0),
+        mode="2d",
+        cameras={"cam1": {"device": "d"}},
+    )
+    w.write(_frame2d(0))
+    w._fh.flush()  # no close(): the process died
+    log = TrackingLog(tmp_path / "t.jsonl")
+    assert log.camera_ids == ["cam1"] and log.end_record() is None
+
+
+def test_the_end_record_is_found_even_when_hundreds_of_cameras_made_it_long(tmp_path):
+    cams = {f"cam{i}": {"device": f"rtsp://host{i}/some/long/path/{i}"} for i in range(600)}
+    w = JsonlExporter(tmp_path / "t.jsonl", build_metadata(Config(), ["cam0"], 30.0), mode="2d")
+    w.write(_frame2d(0))
+    w.set_cameras(cams)
+    w.close()
+    assert (tmp_path / "t.jsonl").stat().st_size > 30_000
+    log = TrackingLog(tmp_path / "t.jsonl")
+    assert log.end_record()["closed_cleanly"] and len(log.cameras) == 600

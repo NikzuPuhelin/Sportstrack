@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import os
+import threading
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -245,6 +246,8 @@ class JsonlExporter:
         self._events = 0
         self._last_t = 0.0
         self._first_t: float | None = None
+        self._cameras: dict[str, Any] | None = None  # every camera that ever took part
+        self._write_lock = threading.Lock()
         header = {
             "type": "header",
             "format": LOG_FORMAT,
@@ -258,7 +261,9 @@ class JsonlExporter:
         self._fh.flush()
 
     def _emit(self, record: dict[str, Any]) -> None:
-        self._fh.write(json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n")
+        line = json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n"
+        with self._write_lock:  # frames, recording markers and camera events come from threads
+            self._fh.write(line)
 
     def write(self, result: FrameResult | FrameResult2D) -> None:
         if self._fh.closed:
@@ -275,6 +280,18 @@ class JsonlExporter:
         self._last_t = result.timestamp
         if self._frames % self._flush_every == 0:
             self._fh.flush()
+
+    def set_cameras(self, cameras: Mapping[str, Any]) -> None:
+        """Every camera that took part in the session (the end record lists them, so a reader
+        learns about cameras that connected after the header was written)."""
+        self._cameras = to_jsonable(dict(cameras))
+
+    def write_event(self, kind: str, payload: Mapping[str, Any]) -> None:
+        """Append a ``{"type": kind, ...}`` record (a camera joined or left, ...)."""
+        if self._fh.closed:
+            return
+        self._emit({"type": kind, **to_jsonable(dict(payload))})
+        self._fh.flush()
 
     def write_marker(self, marker: Mapping[str, Any]) -> None:
         """Append a ``{"type": "recording", ...}`` record (where a recording sits on the timeline)."""
@@ -294,6 +311,7 @@ class JsonlExporter:
                 "duration_s": round(self._last_t - first, 6),
                 "events": self._events,
                 "closed_cleanly": True,
+                **({"cameras": self._cameras} if self._cameras is not None else {}),
             }
         )
         self._fh.flush()
@@ -345,11 +363,24 @@ class TrackingLog:
 
     @property
     def camera_ids(self) -> list[str]:
-        return list(self.metadata.get("cameras", self.header.get("cameras", {})))
+        """Every camera of the session: those of the header, then the ones that joined later."""
+        ids = list(self.metadata.get("cameras", self.header.get("cameras", {})))
+        ids += [c for c in self.cameras if c not in ids]
+        return ids
 
     @property
     def cameras(self) -> dict[str, Any]:
-        return self.header.get("cameras", {})
+        """``{camera_id: info}`` - the header's cameras plus any that joined while it ran (known
+        from the end record of a session that closed cleanly)."""
+        merged = dict(self.header.get("cameras", {}))
+        end = self.end_record()
+        for cid, info in ((end or {}).get("cameras") or {}).items():
+            merged.setdefault(cid, info)
+        return merged
+
+    def camera_events(self) -> list[dict[str, Any]]:
+        """Cameras joining and leaving, in order: ``{"event": "added" | "removed", "id", ...}``."""
+        return [r for r in self.records() if r.get("type") == "camera"]
 
     # ------------------------------------------------------------------ iteration
     def records(self) -> Iterator[dict[str, Any]]:
@@ -398,15 +429,21 @@ class TrackingLog:
 
     def end_record(self) -> dict[str, Any] | None:
         """The closing ``end`` record, or ``None`` if the session did not shut down cleanly."""
+        chunk, limit = 4096, 32 << 20
         try:
             with open(self.path, "rb") as fh:
                 fh.seek(0, os.SEEK_END)
                 size = fh.tell()
-                fh.seek(max(0, size - 4096))
-                tail = fh.read().decode("utf-8", errors="replace").strip().splitlines()
+                while True:
+                    fh.seek(max(0, size - chunk))
+                    tail = fh.read().decode("utf-8", errors="replace").strip()
+                    # the last line is whole once a line break precedes it (or the file starts)
+                    if "\n" in tail or size <= chunk or chunk >= limit:
+                        break
+                    chunk *= 4
         except OSError:
             return None
-        for line in reversed(tail):
+        for line in reversed(tail.splitlines()):
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:

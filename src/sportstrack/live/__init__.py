@@ -32,6 +32,7 @@ from .output import LiveOverlay, OutputHub
 from .pipeline2d import Live2DPipeline
 from .record import (
     CfrVideoWriter,
+    MemoryBudget,
     OverlayRecorder,
     RawRecorder,
     RecorderError,
@@ -40,6 +41,16 @@ from .record import (
 from .rig import LiveCameraSpec, LiveRig, load_live_rig
 from .session import LiveOptions, LiveSession, LiveStartError
 from .source import LiveFrameSource
+from .sources import (
+    SavedSource,
+    SourceError,
+    SourceInfo,
+    SourceRegistry,
+    check_reachable,
+    classify_target,
+    mask_target,
+    scan_cameras,
+)
 
 __all__ = [
     "CameraStream",
@@ -60,6 +71,7 @@ __all__ = [
     "LiveRig",
     "LiveSession",
     "LiveStartError",
+    "MemoryBudget",
     "MjpegServer",
     "OutputHub",
     "OverlayRecorder",
@@ -67,16 +79,24 @@ __all__ = [
     "RawRecorder",
     "RecorderError",
     "RecordingController",
+    "SavedSource",
     "Snapshot",
+    "SourceError",
+    "SourceInfo",
+    "SourceRegistry",
     "SourceSpec",
     "WindowSink",
     "assign_camera_ids",
+    "check_reachable",
+    "classify_target",
     "compose_mosaic",
     "draw_hud",
     "list_capture_devices",
     "load_live_rig",
+    "mask_target",
     "parse_querycap",
     "parse_source",
     "probe_source",
+    "scan_cameras",
     "stream_mjpeg",
 ]

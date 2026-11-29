@@ -1,4 +1,5 @@
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -240,3 +241,91 @@ def test_the_live_overlay_renders_the_focused_camera_large():
     overlay.write({"a": frame}, FrameResult(1, 0.1, [], [], []), {})
     assert len(big) == 1 and big[0].shape[1] == FOCUS_WIDTH and big[0].shape[1] > 480
     overlay.close()
+
+
+# ------------------------------------------------------------------------------- only what is connected
+
+
+def test_the_picture_never_grows_beyond_its_width_limit_however_many_cameras_there_are():
+    from sportstrack.live.display import MIN_TILE_WIDTH, tile_width_for
+
+    assert tile_width_for(4, 640, 1920) == 640  # 2 columns: 1280 px, no need to shrink
+    assert tile_width_for(9, 640, 1920) == 640  # 3 columns: exactly 1920
+    assert tile_width_for(16, 640, 1920) == 480  # 4 columns
+    assert tile_width_for(100, 640, 1920) == 192  # 10 columns
+    assert tile_width_for(100000, 640, 1920) == MIN_TILE_WIDTH  # still readable-ish, never zero
+    assert tile_width_for(100, 640, None) == 640  # unlimited when asked
+    tiles = {f"c{i}": _img(i, (320, 180)) for i in range(100)}
+    m = compose_mosaic(tiles, tile_width=640, max_width=1920)
+    assert m.shape[1] <= 1920 and m.shape[0] <= 1920
+
+
+def test_the_waiting_panel_has_a_text_and_the_right_shape():
+    from sportstrack.live.display import waiting_panel
+
+    p = waiting_panel(640)
+    assert p.shape == (360, 640, 3) and (p > 100).any()
+
+
+def test_the_hub_shows_only_the_cameras_that_are_connected():
+    from sportstrack.live.output import OutputHub
+
+    live = {"a", "c"}
+    mosaic = []
+    hub = OutputHub(["a", "b", "c"], tile_width=320, sinks=[mosaic.append], visibility=lambda: live)
+    hub.submit({"a": _img(), "b": _img(), "c": _img()}, 0.0)
+    assert mosaic[-1].shape[1] == 640  # two tiles side by side, not three slots with a hole
+    assert hub.shown == ["a", "c"] and "cams 2" in hub.summary_text
+    live.add("b")
+    hub.submit({}, 0.1)  # nothing new at all: the cached tiles are shown, b included
+    assert (
+        hub.shown == ["a", "b", "c"] and mosaic[-1].shape[1] == 640 and mosaic[-1].shape[0] == 360
+    )
+
+
+def test_a_camera_without_a_picture_yet_is_not_shown_even_if_it_is_connected():
+    from sportstrack.live.output import OutputHub
+
+    hub = OutputHub(["a", "b"], visibility=lambda: ["a", "b"])
+    hub.submit({"a": _img(), "b": None}, 0.0)
+    assert hub.shown == ["a"]
+
+
+def test_without_a_visibility_rule_a_silent_camera_disappears_after_a_while():
+    from sportstrack.live.output import OutputHub
+
+    hub = OutputHub(["a", "b"], tile_width=64, tile_ttl_s=0.1)
+    hub.submit({"a": _img(), "b": _img()}, 0.0)
+    assert hub.shown == ["a", "b"]
+    time.sleep(0.15)
+    hub.submit({"a": _img()}, 0.2)  # b has been silent for longer than the ttl
+    assert hub.shown == ["a"]
+    hub.submit({"a": _img(), "b": _img()}, 0.3)  # ... and it is back as soon as it speaks
+    assert hub.shown == ["a", "b"]
+
+
+def test_with_no_camera_connected_the_picture_says_so():
+    from sportstrack.live.output import OutputHub
+
+    got = []
+    hub = OutputHub(["a"], tile_width=320, sinks=[got.append], visibility=lambda: [])
+    hub.submit({"a": _img()}, 0.0)
+    assert hub.shown == [] and got[-1].shape[1] == 640 and "cams 0" in hub.summary_text
+    assert (got[-1][: got[-1].shape[0] - 30] > 100).any()  # the waiting text, not a black frame
+
+
+def test_cameras_can_be_added_to_and_removed_from_the_hub_while_it_runs():
+    from sportstrack.live.output import OutputHub
+
+    hub = OutputHub([], tile_width=64, visibility=lambda: hub.camera_ids)
+    hub.add_camera("a")
+    hub.add_camera("a")
+    hub.submit({"a": _img(), "new": _img()}, 0.0)  # a tile from an unknown camera registers it
+    assert hub.camera_ids == ["a", "new"]
+    hub.set_focus("new")
+    hub.remove_camera("new")
+    assert hub.camera_ids == ["a"] and hub.focus is None  # the viewer is not left on a dead camera
+    hub.submit({}, 0.1)
+    assert hub.shown == ["a"]
+    with pytest.raises(ValueError, match="no camera"):
+        hub.set_focus("new")

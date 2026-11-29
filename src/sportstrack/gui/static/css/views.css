@@ -202,3 +202,13 @@ details.fold > :not(summary) { margin-top: var(--s4); }
 /* camera chooser above the live picture */
 .cam-bar { flex-wrap: wrap; align-self: start; max-width: 100%; }
 .cam-bar[hidden] { display: none; }
+
+/* sources: the list in the start dialog, rows that can be taken out of a session, the camera menu */
+.source-list { display: grid; max-height: 300px; overflow-y: auto; padding: 2px 14px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface-2); }
+.source-row { padding: 11px 0; border-top: 1px solid var(--line); }
+.source-row:first-child { border-top: 0; }
+.cam-row.has-x { grid-template-columns: 10px minmax(0, 1fr) auto auto; }
+.cam-select { align-self: start; max-width: 100%; }
+.cam-select[hidden] { display: none; }
+.device-grid .card[hidden] { display: none; }
+.avail-row .stats b { font-weight: 500; color: var(--text-2); text-transform: capitalize; }

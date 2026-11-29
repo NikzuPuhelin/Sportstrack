@@ -50,6 +50,7 @@ class FakeSession:
         self.summary = None
         self.recording = False
         self.devices = {"camA": "/dev/video0"}
+        self.follow = bool(opts.follow)
         self.capture = Obj(
             _status={
                 "camA": {
@@ -83,6 +84,39 @@ class FakeSession:
         self.hub.set_focus = set_focus
         self.controller = Obj(_files=[])
         FakeSession.instances.append(self)
+
+    # ---- the sources of a running session (same surface as LiveSession)
+    available: ClassVar[list] = []
+
+    def camera_status(self):
+        return {
+            c: {**cam, "device": self.devices.get(c, "")} for c, cam in self.capture._status.items()
+        }
+
+    def available_sources(self):
+        return list(type(self).available)
+
+    def source_ids(self):
+        return list(self.capture._status)
+
+    def latest_frame(self, camera_id):
+        return np.zeros((6, 8, 3), np.uint8) if camera_id in self.capture._status else None
+
+    def add_source(self, camera_id, target, label=None):
+        if camera_id in self.capture._status:
+            raise ValueError(f"{camera_id!r} is already part of the session")
+        self.devices[camera_id] = label or target
+        self.capture._status[camera_id] = {
+            "status": "online", "fps": 25.0, "frames": 1, "size": [320, 240],
+            "reconnects": 0, "error": None,
+        }  # fmt: skip
+        self.hub.camera_ids.append(camera_id)
+
+    def remove_source(self, camera_id):
+        if camera_id not in self.capture._status:
+            return False
+        del self.capture._status[camera_id]
+        return True
 
     def stop(self):
         self.stop_event.set()
@@ -121,6 +155,7 @@ def reset_fake():
         None,
         [],
     )
+    FakeSession.available = []
 
 
 @pytest.fixture
@@ -412,3 +447,111 @@ def test_the_focus_picture_has_its_own_stream(mgr):
     seq, img = mgr.focus_publisher.wait_frame(-1, timeout=0.1)
     assert img is not None and seq >= 1
     assert mgr.publisher.wait_frame(-1, timeout=0.05)[1] is None  # the mosaic stream is separate
+
+
+# ------------------------------------------------------------------------------- sources
+
+
+def _registry(*infos):
+    from sportstrack.live import SourceInfo, SourceRegistry
+
+    world = [SourceInfo(i, i.upper(), "camera", f"/dev/video{n}") for n, i in enumerate(infos)]
+    reg = SourceRegistry(discover=lambda: list(world))
+    reg.refresh()
+    reg.world = world
+    return reg
+
+
+@pytest.fixture
+def smgr(tmp_path):
+    reg = _registry("a", "b", "c")
+    m = SessionManager(
+        PrefsStore(tmp_path / "g.json", tmp_path / "sessions"),
+        FramePublisher(),
+        session_cls=FakeSession,
+        sources=reg,
+    )
+    m.registry = reg
+    yield m
+    m.shutdown()
+    reg.close()
+
+
+def _running(m, **req):
+    m.start({"record_overlay": False, **req})
+    assert wait_for(lambda: FakeSession.instances and FakeSession.instances[0].out_dir is not None)
+    return FakeSession.instances[0]
+
+
+def test_a_session_starts_from_the_chosen_sources_that_are_connected(smgr):
+    session = _running(smgr, source="sources", sources=["a", "c"], follow=False)
+    assert session.opts.sources == {"a": "/dev/video0", "c": "/dev/video2"}
+    assert session.opts.follow is False
+    assert [s.id for s in session.opts.discover()] == ["a", "b", "c"]  # what is connected, live
+
+
+def test_following_is_the_default_for_chosen_sources_and_always_on_for_everything(smgr):
+    session = _running(smgr, source="sources", sources=["b"])
+    assert session.opts.follow is True
+    smgr.stop()
+    FakeSession.instances.clear()
+    session = _running(smgr, source="auto")
+    assert session.opts.sources == {} and session.opts.follow is True and session.opts.devices == []
+
+
+def test_sources_that_have_gone_since_the_dialog_was_opened_are_left_out_or_refused(smgr):
+    smgr.registry.world[:] = [s for s in smgr.registry.world if s.id != "b"]
+    smgr.registry.refresh()
+    session = _running(smgr, source="sources", sources=["a", "b"])
+    assert list(session.opts.sources) == ["a"]
+    smgr.stop()
+    with pytest.raises(ValueError, match="none of the chosen sources is connected"):
+        smgr.start({"source": "sources", "sources": ["b"]})
+    with pytest.raises(ValueError, match="choose at least one source"):
+        smgr.start({"source": "sources", "sources": []})
+
+
+def test_sources_need_a_registry(tmp_path):
+    m = SessionManager(
+        PrefsStore(tmp_path / "g.json", tmp_path / "s"), FramePublisher(), session_cls=FakeSession
+    )
+    with pytest.raises(ValueError, match="no source registry"):
+        m.start({"source": "auto"})
+
+
+def test_the_status_lists_only_connected_cameras_and_what_could_be_added(smgr):
+    FakeSession.available = [
+        type("A", (), {"id": "c", "name": "C", "kind": "camera", "detail": "usb"})()
+    ]
+    _running(smgr, source="sources", sources=["a"])
+    st = smgr.status()
+    assert list(st["cameras"]) == ["camA"] and st["follow"] is True
+    assert st["available"] == [{"id": "c", "name": "C", "kind": "camera", "detail": "usb"}]
+    assert smgr.source_ids() == ["camA"]
+    assert smgr.source_frame("camA").shape == (6, 8, 3) and smgr.source_frame("zzz") is None
+
+
+def test_sources_can_be_added_to_and_removed_from_the_running_session(smgr):
+    session = _running(smgr, source="sources", sources=["a"])
+    st = smgr.change_sources(add=["c"], remove=[])
+    assert sorted(st["cameras"]) == ["c", "camA"]
+    assert session.devices["c"] == "/dev/video2"
+    st = smgr.change_sources(add=[], remove=["camA"])
+    assert list(st["cameras"]) == ["c"]
+    with pytest.raises(ValueError, match="'zzz' is not connected"):
+        smgr.change_sources(add=["zzz"], remove=[])
+    with pytest.raises(ValueError, match="already part"):
+        smgr.change_sources(add=["c"], remove=[])
+
+
+def test_changing_sources_needs_a_running_session(smgr):
+    with pytest.raises(SessionConflictError, match="no session is running"):
+        smgr.change_sources(add=["a"], remove=[])
+
+
+def test_a_camera_in_full_view_that_leaves_sends_the_viewer_back_to_the_mosaic(smgr):
+    session = _running(smgr, source="sources", sources=["a"])
+    smgr.change_sources(add=["b"], remove=[])
+    assert smgr.set_focus("b")["focus"] == "b"
+    session.remove_source("b")
+    assert smgr.status()["focus"] is None

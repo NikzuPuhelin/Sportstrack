@@ -246,9 +246,12 @@ picture can be recorded, and every tracked frame is written to a text file you c
 
 ```bash
 sportstrack devices --probe                     # which cameras does Linux see? (/dev/video*)
+sportstrack sources                             # everything connected right now: cameras + the streams and files saved in the GUI
 sportstrack live --demo                         # virtual cameras - no hardware, no models needed
 sportstrack live --demo --demo-scene football   # 22 players + 2 officials in contact, a ball lost in a pile
-sportstrack live                                # every connected camera, 2D tracking
+sportstrack live                                # every connected camera, 2D tracking; cameras plugged in later join
+sportstrack live --saved                        # ... plus the streams and files saved in the GUI
+sportstrack live --devices /dev/video0 rtsp://10.0.0.5/live clip.mp4   # exactly these sources
 sportstrack live --rig configs/live_rig.yaml    # calibrated rig -> 3D tracking (Global IDs, m/s)
 sportstrack live --record --record-raw          # also record the annotated view + raw streams
 ```
@@ -266,10 +269,33 @@ number, an `rtsp://` URL or a video file) and, for 3D, to its calibration JSON. 
 is opened at the calibration's resolution, and a session refuses to start if a camera delivers
 another size (a silent source of garbage 3D).
 
+**Any number of sources - and only the connected ones.** A source is a V4L2 camera (`/dev/videoN`), a network
+stream (`rtsp://`, `rtsps://`, `rtmp://`, `http://`, `https://`) or a video file. 2D tracking puts no limit on how
+many you use at once, and only sources that are connected *right now* are listed, shown or tracked:
+
+* **They come and go while tracking runs.** A source that connects - a camera plugged in, a stream that comes up, a
+  file that appears - is taken into the running session; one that disappears loses its tile at once and is let go
+  after `live.retire_after_s` (30 s). `--no-follow` keeps the sources the session started with. Whether a source is
+  connected is checked cheaply (the file exists, a TCP connection is accepted), never by opening a stream that
+  somebody else may be watching.
+* **Cost grows slowly with the count.** The detection models are loaded once per weights file and shared by every
+  camera - each camera still has its own tracker, so IDs never mix between cameras - and the cameras of one frame
+  set go through the model in a single batched pass. Every source is read on its own thread and tracked as soon as
+  its newest picture arrives, so a slow stream does not hold the others back. The picture keeps within
+  `live.mosaic_max_width` (1920 px) by shrinking its tiles, and the raw recorders share one memory budget
+  (`live.raw_buffer_mb`, 512 MB): past it a frame is left out of the *recording* - capture and tracking never wait.
+* **Recording follows the set.** Every source gets its own raw file, with timestamps, from the moment it joins. The
+  annotated video is one picture; when it changes size (a tile more or less) and stays that size for a second it
+  continues in the next numbered file (`overlay_002.mp4`, ...) which begins exactly where the previous one ends, so the files
+  together cover the whole session and Replay picks the right one for every moment. The log marks each source that
+  joins or leaves (`{"type": "camera", "event": "added" | "removed" | "gone", ...}`).
+* **3D stays a fixed rig.** Triangulation needs calibrated, synchronised cameras, so a `--rig` session keeps the
+  cameras it was given.
+
 **What you see.** All cameras are tiled into one picture with the tracking on top (in 3D mode the
 reprojected skeletons coloured by Global ID, so an ID swap is a visible colour flip) and a status
-bar (time, fps, cameras online, players, events). A camera that drops out shows "no signal" and
-is re-opened automatically while the others keep running.
+bar (time, fps, cameras online, players, events). A camera that drops out leaves the picture (there is
+no empty slot) and is re-opened automatically while the others keep running; it is back as soon as it delivers again.
 
 * `--display window` - desktop window (`q`/`Esc` quit, `r` start/stop recording). Needs a desktop
   session and OpenCV with GUI support: replace `opencv-python-headless` by `opencv-python`.
@@ -339,6 +365,8 @@ concurrently, which usually matters with 3-4 cameras.
 
 * `sportstrack devices` shows nodes only if you may open them; if it reports permission errors, add
   yourself to the `video` group (`sudo usermod -aG video $USER`, then log in again).
+* A network stream that does not answer or stalls is given up after `live.open_timeout_s` (8 s, for opening and for
+  reading) and tried again; saved streams that are not reachable are not listed until they are. RTSP uses TCP.
 * Several UVC webcams share USB bandwidth: use MJPG (the default), lower the resolution/fps, or
   spread cameras over different USB controllers. `--width/--height/--capture-fps/--fourcc` request
   a mode for uncalibrated cameras.
@@ -347,14 +375,20 @@ concurrently, which usually matters with 3-4 cameras.
 **Verification status.** Tested with virtual cameras and with video files standing in for cameras
 (they run through the *same* capture threads, synchronisation, overlay, recording and logging
 code), including recording, the browser stream, restarts of dead cameras, crashes mid-log and
-round-tripping the log. **Not verified here:** real V4L2 hardware (no camera was available), the
-desktop window on a real display, and the YOLO models on live frames. Expect small fixes on first
-contact with your particular cameras.
+round-tripping the log. **Run end to end with real inputs and real YOLOv8 weights (CPU):** a video file and an
+HTTP MJPEG stream that came up while the file was being tracked, started, recorded (annotated + raw),
+tracked and replayed through the GUI - the stream's tile appeared when it connected and disappeared when it went
+away, and the recording continued in new files at each change. With the default models a 4-core CPU tracks about
+1.3 frames per second for two sources: tracking rate, not capture, is the limit there, and batching helps on a GPU,
+not on a CPU. **Not verified here:** real V4L2 hardware (no camera was available), `rtsp://` streams (they go
+through the same OpenCV/FFmpeg code as the HTTP stream, with TCP transport and open/read time-outs, but no RTSP
+server was available), and the desktop window on a real display. Expect small fixes on first contact with your
+particular cameras.
 
 ## Graphical interface
 
 A calm, Nordic-styled interface for everything above: watch a live session, record it, replay it with
-its data, check your cameras and tune the tracking - without touching a terminal after the first command.
+its data, manage your cameras, streams and video files and tune the tracking - without touching a terminal after the first command.
 
 ```bash
 sportstrack gui                      # opens http://localhost:8765 in your browser
@@ -366,10 +400,10 @@ sportstrack gui --install-launcher   # adds ReplayMaster to your Linux applicati
 
 | Page | What it is for |
 |---|---|
-| **Live** | The running session's picture with the tracking on top, tracking rate, camera health (fps, resolution, reconnects), a top-down **field map** of every tracked player (team colours, ID numbers, trails, balls, hidden players dashed), players with live speeds and the event feed. Start (demo - walking players or a football play -, connected cameras or a rig file), record on / off, stop. |
+| **Live** | The running session's picture with the tracking on top, tracking rate, health of every source (fps, resolution, reconnects), a top-down **field map** of every tracked player (team colours, ID numbers, trails, balls, hidden players dashed), players with live speeds and the event feed. Start (demo - walking players or a football play -, the sources that are connected or a rig file), record on / off, **add or let go of a source while it runs**, stop. |
 | **Sessions** | Everything you have recorded, with thumbnails, search and a 2D / 3D filter. |
-| **Replay** | The recorded picture beside its data: play / scrub / step, speed and joint-angle charts with a playhead, a top-down **track map**, per-player distance / top speed / average, the exact values *at this moment*, events you can jump to, and downloads (log, summary, parameters, video, CSV tables). |
-| **Cameras** | What Linux detects, a one-click check (resolution, measured fps) and still preview per device, permission hints, and rig-file validation. |
+| **Replay** | The recorded picture beside its data: play / scrub / step, speed and joint-angle charts with a playhead, a top-down **track map**, per-player distance / top speed / average, the exact values *at this moment*, events you can jump to, and downloads (log, summary, parameters, video, CSV tables). A recording that went on in several files (sources came and went) plays through as one. |
+| **Sources** | Every camera, network stream and video file that is connected right now - and nothing that is not: a one-click check (resolution, measured fps) and still preview per source, permission hints, **Add stream or file**, forget a saved source, and rig-file validation. Cameras appear and disappear here by themselves as they are plugged in and out. |
 | **Settings** | Appearance, the tracking parameters, the sessions folder. |
 
 <p align="center">
@@ -387,13 +421,25 @@ are marked and can be reset one by one.
 <p align="center">
   <img src="docs/images/gui-start.png" alt="Start tracking dialog" width="32%">
   <img src="docs/images/gui-sessions.png" alt="Sessions page" width="32%">
-  <img src="docs/images/gui-cameras.png" alt="Cameras page" width="32%">
+  <img src="docs/images/gui-cameras.png" alt="Sources page" width="32%">
 </p>
+
+**Sources.** There is no limit on how many sources a session can use, and the GUI only ever shows the ones that are
+connected: the Sources page, the start dialog (*Connected* is its default whenever something is connected), the live
+picture and the camera bar list exactly those, and a stream that goes away or a camera that is unplugged
+disappears from all of them by itself and comes back when it does. A session that is running takes in a source that
+connects later (*Connected, not in this session* offers it with one click - or it joins automatically when the session
+started in follow mode) and lets one go with one click. Streams and files you add are saved on this computer
+(`~/.config/replaymaster/gui.json`, readable by you only) and kept out of every page, log and message: a password in a
+stream address is masked everywhere, and the saved addresses are never sent to the browser. Settings has a switch to
+list saved sources that are *not* connected, so they can be managed or removed.
 
 **How Replay works.** A recorded take is located on the session timeline by a marker in `tracking.jsonl`, so the
 video, the charts and the data stay in step. The server decodes the video and sends the frame for the current
 time; analysis of the log (statistics, down-sampled chart series, an offset index for exact frame lookup) runs in
-the background the first time a session is opened and is cached in `~/.cache/replaymaster`. Keyboard: `Space`
+the background the first time a session is opened and is cached in `~/.cache/replaymaster`. When the recording went on in
+a new file (the picture changed size because a source joined or left, or recording was switched off and on) every
+file has its own marker and Replay takes each picture from the file that covers that moment. Keyboard: `Space`
 play / pause, `←` / `→` one frame (`Shift` = ten). *Top speed* is smoothed over 0.2 s so a single noisy frame
 cannot set a record, and *distance* is measured on a 0.2 s grid, so keypoint jitter does not count as running.
 
@@ -414,11 +460,13 @@ a session is still running).
 
 **Verification status.** The back end is covered by unit and HTTP tests (settings, session library and analysis,
 the session manager, request hardening, launcher), the front end by consistency checks, and the whole interface by
-a Chromium end-to-end test (12 flows: personalisation, tracking parameters, device check, starting / recording /
-stopping a session, sessions list, replay with video / charts / map / keyboard, 2D replay, small screens,
-accessibility basics). It was exercised with the built-in demo sessions and simulated devices. **Not verified here:**
-Firefox and Safari, real cameras, the YOLO models, `--app` mode on a real desktop and the generated launcher in an
-actual application menu.
+a Chromium end-to-end test (16 steps: personalisation, tracking parameters, plugging cameras in and out, adding a
+stream, starting / recording / stopping a session, taking a source into a running session and letting it go, sessions
+list, replay with video / charts / map / keyboard, replay across several video files, 2D replay, small screens,
+accessibility basics). It was exercised with the built-in demo sessions and simulated devices, and by hand with a real
+video file and an HTTP stream through real YOLOv8 weights (the Live page, the Sources page and Replay, in Chromium).
+**Not verified here:** Firefox and Safari, real cameras, RTSP, `--app` mode on a real desktop and the generated
+launcher in an actual application menu.
 
 ## Layout
 
@@ -427,7 +475,8 @@ src/sportstrack/
   config.py  rig.py  types.py  skeleton.py  pipeline.py  cli.py  synthetic.py  football.py (NFL-style test play)
   ingest/       video_source, sync (flash/clap/offsets), subframe (sub-frame correction), preprocess (letterbox, SAHI tiles), multi_camera
   calibration/  camera (model, rays, projection), intrinsics (checkerboard + ChArUco), extrinsics
-  detection/    base (Protocols), pose (YOLOv8-Pose), equipment (YOLOv8 / SAHI), reid (appearance), device (auto GPU)
+  detection/    base (Protocols), pose (YOLOv8-Pose), equipment (YOLOv8 / SAHI), reid (appearance), device (auto GPU),
+                shared (one model for any number of cameras: per-camera trackers, batched inference)
   fusion/       epipolar, association (Hungarian + GlobalIdManager), triangulation (batched weighted DLT), player_fusion (legacy),
                 track_fusion (track-first, default), equipment_fusion
   filtering/    one_euro, kalman (3D const-velocity / ballistic), imm (rest / manoeuvre / flight), player_kalman,
@@ -437,11 +486,14 @@ src/sportstrack/
   viz/          overlay2d (reprojection overlays, ID tags), palette (team colours), viewer3d (Rerun)
   evaluation/   mot (CLEAR-MOT, IDF1), jitter, diagnostics (no ground truth), loaders (MOTChallenge, GT json, logs), benchmark, cli
   bench/        timing (per-stage ms, FPS), metrics (MPJPE, ID switches)
-  live/         devices (V4L2 discovery), capture (threads, ring buffers, reconnect), source (multi-camera sync),
-                session (3D / 2D live pipelines), display (window, MJPEG), record (overlay + raw), rig, virtual (demo)
+  live/         devices (V4L2 discovery), sources (cameras + streams + files: what is connected), capture (threads,
+                ring buffers, reconnect, sources joining and leaving), source (multi-camera sync / independent 2D scheduling),
+                session (3D / 2D live pipelines, add / remove / follow sources), display (window, MJPEG),
+                output (the connected-only picture), record (overlay + raw), rig, virtual (demo)
   export/tracklog.py   JSON Lines tracking log: writer + reader
   clip.py  clipio.py   track-video: offline every-frame clip tracking, its text / CSV tables and the text-file reader
-  gui/          app (secure local server), manager (runs sessions), library (replay data), prefs (personal settings),
+  gui/          app (secure local server), manager (runs sessions), library (replay data), prefs (personal settings,
+                saved sources),
                 launch (CLI + launcher), static/ (the Nordic front end: no framework, bundled Inter font)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
@@ -529,10 +581,13 @@ supported - see above; the browser stream is a local viewer with no authenticati
    not modelled. On the synthetic bouncing-ball scene it is neutral (2.5 -> 2.8 cm); its benefit
    is for real, mostly-airborne balls (`ballistic_labels: []` turns it off).
 5. Replace the colour-histogram Re-ID with an OSNet/torchreid encoder for same-kit players.
-6. Per-camera inference can run on threads (`runtime.workers`), but is not batched on the GPU;
-   consider batching and TensorRT export for throughput.
-7. One YOLO model instance is created per camera (Ultralytics keeps tracker state in the model);
-   memory grows with camera count.
+6. Live 2D inference batches the cameras of a frame set through one shared model; that was checked for equal results
+   against one model per camera on real weights, but the speed-up only exists on a GPU (not tried here) - on a CPU it
+   is neutral. TensorRT export is untried. The tracker each camera gets from the shared model does no appearance
+   re-identification (BoT-SORT with `with_reid` on falls back to one model per camera).
+7. Sources can join and leave a running 2D session, not a 3D rig (it needs its calibrated cameras). A video file is a
+   source like any other: it is paced like a camera and starts over at its end, so it never "ends" the way a clip
+   given to `track-video` does.
 8. Open3D viewer, real-footage benchmark harness.
 
 ## Licensing note

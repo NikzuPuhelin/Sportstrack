@@ -43,10 +43,16 @@ class LiveFrameSource:
         max_duration_s: float | None = None,
         clock: Callable[[], float] = time.monotonic,
         epoch: float | None = None,
+        aligned: bool = True,
     ):
         if target_fps <= 0:
             raise ValueError("target_fps must be > 0")
         self.capture = capture
+        # aligned: every set shows the same instant in every camera (needed to triangulate).
+        # not aligned: each camera simply contributes its newest unseen frame - for per-camera 2D
+        # tracking, where free-running cameras of any rate (a 10 fps IP camera next to a 60 fps
+        # webcam) must neither wait for each other nor be dropped for being out of step.
+        self.aligned = aligned
         self.fps = float(target_fps)
         self.max_skew_s = max_skew_s
         self.stale_after_s = stale_after_s
@@ -65,7 +71,9 @@ class LiveFrameSource:
 
     # ------------------------------------------------------------------ non-blocking core
     def poll(self) -> SyncedFrameSet | None:
-        """The next synchronised set if one is ready, else ``None``.  Never blocks."""
+        """The next set if one is ready, else ``None``.  Never blocks."""
+        if not self.aligned:
+            return self._poll_independent()
         now = self._clock()
         latest: dict[str, Snapshot] = {}
         for cid, stream in self.capture.streams.items():
@@ -109,6 +117,38 @@ class LiveFrameSource:
         out = SyncedFrameSet(self._index, t_ref - self.epoch, frames)
         self._index += 1
         self._last_ref = t_ref
+        self.sets_emitted += 1
+        return out
+
+    def _poll_independent(self) -> SyncedFrameSet | None:
+        now = self._clock()
+        fresh: dict[str, Snapshot] = {}
+        for cid, stream in self.capture.streams.items():
+            snap = stream.latest()
+            if snap is None or now - snap.timestamp > self.stale_after_s:
+                continue  # silent for too long: not connected as far as this set is concerned
+            if self._used.get(cid) != snap.index:  # something this camera has not shown yet
+                fresh[cid] = snap
+        if len(fresh) < self.min_cameras:
+            return None
+        t_set = max(s.timestamp for s in fresh.values())
+        if self._last_ref is not None and t_set - self._last_ref < 0.75 / self.fps:
+            return None  # caps the rate of sets at target_fps
+        frames = {
+            cid: CameraFrame(
+                camera_id=cid,
+                index=self._index,
+                timestamp=snap.timestamp - self.epoch,
+                image=snap.image,
+                source_index=snap.index,
+                sub_frame_residual=0.0,
+            )
+            for cid, snap in fresh.items()
+        }
+        self._used.update({cid: snap.index for cid, snap in fresh.items()})
+        out = SyncedFrameSet(self._index, t_set - self.epoch, frames)
+        self._index += 1
+        self._last_ref = t_set
         self.sets_emitted += 1
         return out
 

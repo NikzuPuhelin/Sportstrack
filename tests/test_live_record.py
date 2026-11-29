@@ -1,4 +1,5 @@
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -12,6 +13,7 @@ from sportstrack.live import (
     RecordingController,
     Snapshot,
 )
+from sportstrack.live.record import MemoryBudget
 
 
 def _frame_count(path):
@@ -134,3 +136,121 @@ def test_controller_switches_everything_together(tmp_path):
     assert ctl.files() == [str(overlay.paths[0])]  # the raw take received no frames: no file
     assert not list(tmp_path.glob("raw_a_*"))
     assert not RecordingController().available
+
+
+# ------------------------------------------------------------------------------- many, changing sources
+
+
+def test_the_overlay_recording_continues_in_a_new_file_when_the_picture_changes_size(tmp_path):
+    marks = []
+    rec = OverlayRecorder(
+        tmp_path, fps=10, on_segment=lambda path, t, fps: marks.append((path.name, t))
+    )
+    rec.start()
+    for i in range(5):
+        rec.write(_img(size=(64, 48)), i * 0.1)  # one camera
+    for i in range(30):
+        rec.write(_img(size=(128, 48)), 1.0 + i * 0.1)  # a second one connects and stays
+    rec.close()
+    names = sorted(p.name for p in tmp_path.glob("overlay_*"))
+    assert names == ["overlay_001.mp4", "overlay_002.mp4"]
+    cap = cv2.VideoCapture(str(tmp_path / "overlay_002.mp4"))
+    assert (int(cap.get(3)), int(cap.get(4))) == (128, 48)
+    cap.release()
+    assert [m[0] for m in marks] == names
+    assert marks[1][1] == pytest.approx(2.0)  # cut once the new size had held for a second
+
+
+def test_a_file_that_is_left_for_a_new_size_is_held_until_the_next_one_begins(tmp_path):
+    marks = []
+    rec = OverlayRecorder(
+        tmp_path, fps=10, on_segment=lambda path, t, fps: marks.append((path.name, t))
+    )
+    rec.start()
+    # a slow tracker: one picture every 0.8 s; a second camera connects at 1.6 s
+    for t, v in ((0.0, 50), (0.8, 60)):
+        rec.write(_img(v, size=(64, 48)), t)
+    for t, v in ((1.6, 70), (2.4, 80), (3.2, 90)):
+        rec.write(_img(v, size=(128, 48)), t)
+    rec.close()
+    assert marks[1] == ("overlay_002.mp4", pytest.approx(3.2))
+    # the first file runs right up to where the second begins: Replay finds a picture at every
+    # moment, and the last one is held through the gap between the tracker's frames
+    assert _frame_count(tmp_path / "overlay_001.mp4") == 32
+    cap = cv2.VideoCapture(str(tmp_path / "overlay_001.mp4"))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, 31)
+    ok, last = cap.read()
+    cap.release()
+    assert ok and abs(float(last.mean()) - 80) < 3
+
+
+def test_a_recording_that_is_switched_off_is_not_padded(tmp_path):
+    rec = OverlayRecorder(tmp_path, fps=10)
+    rec.start()
+    for t in (0.0, 0.5):
+        rec.write(_img(size=(64, 48)), t)
+    rec.stop()
+    assert _frame_count(tmp_path / "overlay_001.mp4") == 6  # it ends where the pictures end
+
+
+def test_a_flapping_camera_does_not_cut_the_recording_into_pieces(tmp_path):
+    rec = OverlayRecorder(tmp_path, fps=10)
+    rec.start()
+    for i in range(20):
+        # the picture is 64 wide, but for 0.3 s a second camera blinks in
+        size = (128, 48) if 5 <= i < 8 else (64, 48)
+        rec.write(_img(size=size), i * 0.1)
+    rec.close()
+    assert [p.name for p in tmp_path.glob("overlay_*")] == ["overlay_001.mp4"]
+    assert _frame_count(tmp_path / "overlay_001.mp4") == 20
+
+
+def test_the_memory_budget_is_shared_and_never_negative():
+    b = MemoryBudget(100)
+    assert b.acquire(60) and not b.acquire(60) and b.used == 60
+    b.release(60)
+    b.release(60)
+    assert b.used == 0 and b.acquire(100)
+
+
+def test_raw_recorders_drop_frames_instead_of_hoarding_memory(tmp_path):
+    img = _img(size=(320, 240))
+    budget = MemoryBudget(img.nbytes * 3)  # three frames, for every camera together
+    recs = [RawRecorder(f"c{i}", tmp_path, fps=30, budget=budget) for i in range(4)]
+    for r in recs:
+        r.start()
+    t0 = time.perf_counter()
+    for k in range(40):
+        for i, r in enumerate(recs):
+            r.on_frame(f"c{i}", Snapshot(k, k * 0.03, img))
+    assert time.perf_counter() - t0 < 2.0  # never waited
+    for r in recs:
+        r.stop()
+    assert budget.used == 0  # everything that was queued has given its memory back
+    assert sum(r.frames_written for r in recs) + sum(r.dropped for r in recs) == 160
+    assert sum(r.frames_written for r in recs) > 0
+
+
+def test_a_camera_that_connects_during_a_recording_is_recorded_from_then_on(tmp_path):
+    first = RawRecorder("a", tmp_path, 30)
+    ctl = RecordingController(None, {"a": first}, origin=0.0)
+    ctl.set_recording(True)
+    late = RawRecorder("late", tmp_path, 30)
+    ctl.add_raw("late", late)
+    assert late.recording and set(ctl.raw) == {"a", "late"}
+    late.on_frame("late", Snapshot(0, 1.0, _img()))
+    first.on_frame("a", Snapshot(0, 1.0, _img()))
+    ctl.remove_raw("late")  # ... and one that is unplugged keeps what it recorded
+    assert not late.recording and set(ctl.raw) == {"a"}
+    ctl.close()
+    assert sorted(Path(f).name for f in ctl.files()) == ["raw_a_001.avi", "raw_late_001.avi"]
+
+
+def test_a_camera_added_while_not_recording_waits_for_the_record_button(tmp_path):
+    ctl = RecordingController(None, {}, origin=0.0)
+    rec = RawRecorder("a", tmp_path, 30)
+    ctl.add_raw("a", rec)
+    assert not rec.recording
+    ctl.set_recording(True)
+    assert rec.recording
+    ctl.close()

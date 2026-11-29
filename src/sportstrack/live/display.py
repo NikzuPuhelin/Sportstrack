@@ -56,18 +56,46 @@ def _placeholder(size: tuple[int, int], text: str) -> np.ndarray:
     return img
 
 
+MIN_TILE_WIDTH = 96
+
+
+def tile_width_for(n: int, tile_width: int, max_width: int | None) -> int:
+    """The tile width at which ``n`` tiles in a grid stay within ``max_width`` (never below a
+    readable minimum): 4 cameras at 640 px are 1280 px wide, 100 cameras squeezed into 1920 px
+    get 192 px tiles - the picture grows with the cameras only up to a limit."""
+    if max_width is None or n <= 0:
+        return tile_width
+    _rows, cols = grid_shape(n)
+    return max(MIN_TILE_WIDTH, min(tile_width, max_width // cols))
+
+
+def waiting_panel(width: int, text: str = "Waiting for a source to connect…") -> np.ndarray:
+    """What the picture shows while there is nothing to show."""
+    h = round(width * 9 / 16)
+    img = np.full((h, width, 3), 24, np.uint8)
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+    cv2.putText(
+        img, text, (max(8, (width - tw) // 2), (h + th) // 2),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2, cv2.LINE_AA,
+    )  # fmt: skip
+    return img
+
+
 def compose_mosaic(
     tiles: Mapping[str, np.ndarray | None],
     *,
     tile_width: int = 640,
     tile_size: tuple[int, int] | None = None,
+    max_width: int | None = None,
 ) -> np.ndarray:
     """Tile the cameras into one picture, in the order of ``tiles``.
 
     A ``None`` tile (camera offline for this frame) becomes a black "no signal" panel.  The tile
-    size is taken from the first real frame (or ``tile_size`` = (w, h)), keeping its aspect ratio.
+    size is taken from the first real frame (or ``tile_size`` = (w, h)), keeping its aspect ratio;
+    with ``max_width`` the tiles shrink so that the whole picture is no wider than that.
     """
     ids = list(tiles)
+    tile_width = tile_width_for(len(ids), tile_width, max_width)
     first = next((t for t in tiles.values() if t is not None), None)
     if tile_size is None:
         if first is None:

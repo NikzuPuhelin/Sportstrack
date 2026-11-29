@@ -9,6 +9,7 @@ the status endpoint.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -16,7 +17,14 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from ..live import FramePublisher, LiveOptions, LiveSession, LiveStartError
+from ..live import (
+    FramePublisher,
+    LiveOptions,
+    LiveSession,
+    LiveStartError,
+    SourceRegistry,
+    mask_target,
+)
 from ..types import FrameResult, FrameResult2D
 from ..viz.palette import team_rgb, to_hex
 from .library import hex_color
@@ -39,8 +47,10 @@ class SessionManager:
         *,
         focus_publisher: FramePublisher | None = None,
         session_cls: type[LiveSession] = LiveSession,
+        sources: SourceRegistry | None = None,
     ):
         self.prefs, self.publisher, self._session_cls = prefs, publisher, session_cls
+        self.sources = sources  # what is connected: the cameras, streams and files to choose from
         self.focus_publisher = focus_publisher or FramePublisher(quality=88)
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
@@ -140,10 +150,29 @@ class SessionManager:
         out_dir = self.prefs.sessions_dir
         if start.source == "rig" and not Path(start.rig).expanduser().is_file():
             raise ValueError(f"rig file not found: {start.rig}")
+        chosen: dict[str, str] = {}
+        discover = None
+        follow: bool | None = None
+        if start.source in ("sources", "auto"):
+            if self.sources is None:
+                raise ValueError("this server has no source registry")
+            registry = self.sources
+            discover = registry.connected  # what is connected, whenever the session asks
+            follow = True if start.source == "auto" else start.follow
+            if start.source == "sources":
+                for sid in start.sources:
+                    info = registry.get(sid)  # only what is connected right now can be tracked
+                    if info is not None and info.usable:
+                        chosen[info.id] = info.target
+                if not chosen:
+                    raise ValueError("none of the chosen sources is connected any more")
         opts = LiveOptions(
             out_dir=out_dir,
             rig=Path(start.rig).expanduser() if start.source == "rig" else None,
             devices=start.devices if start.source == "devices" else [],
+            sources=chosen,
+            follow=follow,
+            discover=discover,
             demo=start.source == "demo",
             demo_cameras=start.demo_cameras,
             demo_players=start.demo_players,
@@ -227,6 +256,36 @@ class SessionManager:
             self.focus_publisher.reset()
         return self.status()
 
+    def source_ids(self) -> list[str]:
+        """Every source of the running session (empty when idle)."""
+        s = self._session
+        return s.source_ids() if self.active and s is not None else []
+
+    def source_frame(self, camera_id: str):
+        """The newest picture of a camera of the running session (``None`` if it has none)."""
+        s = self._session
+        return s.latest_frame(camera_id) if self.active and s is not None else None
+
+    def change_sources(self, add: list[str], remove: list[str]) -> dict[str, Any]:
+        """Take connected sources into the running session and let others go.  Raises
+        :class:`SessionConflictError` (nothing running) or ``ValueError`` (not connected ...)."""
+        session = self._session
+        if not self.active or session is None:
+            raise SessionConflictError("no session is running")
+        if self.sources is None and add:
+            raise ValueError("this server has no source registry")
+        try:
+            for cid in remove:
+                session.remove_source(cid)
+            for sid in add:
+                info = self.sources.get(sid) if self.sources is not None else None
+                if info is None or not info.usable:
+                    raise ValueError(f"{sid!r} is not connected")
+                session.add_source(info.id, info.target, mask_target(info.target))
+        except RuntimeError as exc:  # the session is not (yet) in a state to change
+            raise SessionConflictError(str(exc)) from exc
+        return self.status()
+
     def dismiss_error(self) -> None:
         with self._lock:
             if self.state == "error":
@@ -252,6 +311,9 @@ class SessionManager:
                 "recording": False,
                 "record_available": False,
                 "focus": None,
+                "follow": False,
+                "can_change_sources": False,
+                "available": [],
                 "cameras": {},
                 "players": list(self._players),
                 "people": dict(self._people),
@@ -263,9 +325,13 @@ class SessionManager:
         if s is not None and state in ACTIVE:  # nothing of a finished session lingers in the status
             out["mode"] = s.mode
             out["id"] = s.out_dir.name if s.out_dir is not None else None
-            if s.capture is not None:
-                for cid, cam in s.capture.status().items():
-                    out["cameras"][cid] = {**cam, "device": s.devices.get(cid, "")}
+            out["cameras"] = s.camera_status()  # only the cameras that are connected
+            out["available"] = [
+                {"id": a.id, "name": a.name, "kind": a.kind, "detail": a.detail}
+                for a in s.available_sources()
+            ]
+            out["follow"] = bool(s.follow)
+            out["can_change_sources"] = bool(s.mode == "2d" and not s.opts.demo)
             if s.hub is not None:
                 hub = s.hub.status()
                 out["fps"] = hub["fps"]
@@ -274,6 +340,11 @@ class SessionManager:
             if s.controller is not None:
                 out["files"] = [Path(f).name for f in s.controller.files()]
             out["elapsed_s"] = round(self._elapsed, 2)
+            if self.focus is not None and self.focus not in out["cameras"]:
+                with contextlib.suppress(Exception):  # the camera is gone: show everybody again
+                    s.set_focus(None)
+                self.focus = None
+                self.focus_publisher.reset()
             out["focus"] = self.focus
         return out
 

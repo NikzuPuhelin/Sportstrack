@@ -5,7 +5,8 @@ import { h, render } from "../dom.js";
 import { SPEED_UNITS } from "../format.js";
 import { icon } from "../icons.js";
 import { ACCENTS, resolvedTheme, setUi, ui } from "../state.js";
-import { toast } from "../ui.js";
+import { switchEl, toast } from "../ui.js";
+import { openAddSourceDialog } from "./add-source-dialog.js";
 
 function segmented(options, current, onPick, label) {
   const wrap = h("div", { class: "segmented", role: "group", "aria-label": label });
@@ -115,6 +116,32 @@ export function mount(root) {
     try { drawTracking((await api.get("/api/tunables")).tunables); } catch (e) { render(tracking, h("div", { class: "banner banner-danger" }, icon("alert", 20), h("div", { class: "grow" }, e.message))); }
   }
 
+  /* ---- saved sources: streams and files that were added.  Only the connected ones are shown
+     by default; the rest can be revealed here, for forgetting them. */
+  const savedCard = h("section", { class: "card" }, h("div", { class: "skeleton", style: { height: "60px" } }));
+  let showOffline = false;
+  async function loadSaved() {
+    let r;
+    try { r = await api.get("/api/sources/saved"); } catch (e) { render(savedCard, h("div", { class: "banner banner-danger" }, icon("alert", 20), h("div", { class: "grow" }, e.message))); return; }
+    const offline = r.sources.filter((x) => !x.connected).length;
+    const list = r.sources.filter((x) => showOffline || x.connected);
+    const forget = async (x) => {
+      try { await api.post("/api/sources/remove", { id: x.id }); toast("Source removed"); loadSaved(); } catch (e) { toast(e.message, { error: true }); }
+    };
+    render(savedCard,
+      h("div", { class: "card-head" }, h("h2", {}, "Saved streams and files"),
+        h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => openAddSourceDialog({ onAdded: loadSaved }) }, icon("plus", 16), "Add")),
+      h("p", { class: "card-note", style: { marginBottom: "10px" } }, "Cameras plugged in are found by themselves. Network streams and video files you add are remembered, and shown wherever sources are listed only while they are connected."),
+      list.length ? h("div", { class: "list" }, list.map((x) => h("div", { class: "list-row" },
+        h("span", { class: `dot ${x.connected ? "dot-ok" : ""}`, title: x.connected ? "connected" : x.error || "not connected" }),
+        h("div", {}, h("div", { class: "name" }, x.name), h("div", { class: "sub mono" }, x.target, x.connected ? "" : ` · not connected${x.error ? ` (${x.error})` : ""}`)),
+        h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => forget(x) }, icon("x", 16), "Remove"))))
+        : h("p", { class: "empty-inline" }, "No saved source is connected."),
+      offline ? h("div", { class: "row-between", style: { marginTop: "12px" } },
+        h("div", { class: "hint" }, `${offline} saved ${offline === 1 ? "source is" : "sources are"} not connected right now`),
+        h("div", { class: "row" }, h("span", { class: "hint" }, "Show"), switchEl(showOffline, (v) => { showOffline = v; loadSaved(); }, "Show saved sources that are not connected"))) : null);
+  }
+
   /* ---- about */
   const about = h("section", { class: "card" }, h("div", { class: "skeleton", style: { height: "80px" } }));
   async function loadAbout() {
@@ -134,7 +161,7 @@ export function mount(root) {
   root.append(
     h("header", { class: "page-head" }, h("div", {}, h("div", { class: "eyebrow" }, "Preferences"), h("h1", {}, "Settings"),
       h("p", { class: "page-sub" }, "Make it yours. Look and feel is saved in this browser, tracking parameters on this computer."))),
-    h("div", { class: "settings" }, appearance, tracking, storage, about));
-  loadTracking(); loadStorage(); loadAbout();
+    h("div", { class: "settings" }, appearance, tracking, savedCard, storage, about));
+  loadTracking(); loadStorage(); loadAbout(); loadSaved();
   return { unmount() { clearTimeout(timer); clearTimeout(savedTimer); if (Object.keys(pending).length) flush(); } };
 }

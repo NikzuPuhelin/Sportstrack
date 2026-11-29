@@ -419,6 +419,8 @@ class _Videos:
                     old["cap"].release()
             self._caps.move_to_end(key)
             idx = round(video_t * (fps_hint or entry["fps"]))
+            if entry["n"] > 0 and idx == entry["n"]:
+                idx -= 1  # within a frame of the end (rounding at the cut between two files)
             if idx < 0 or (entry["n"] > 0 and idx >= entry["n"]):
                 return None
             cap = entry["cap"]
@@ -692,14 +694,27 @@ class SessionLibrary:
 
     # ------------------------------------------------------------------ video
     def _recording(
-        self, sid: str, name: str | None, result: dict[str, Any]
+        self, sid: str, name: str | None, result: dict[str, Any], t: float | None = None
     ) -> dict[str, Any] | None:
-        videos = [f for f in self.files(sid) if f["kind"] == "overlay"]
-        if not videos:
+        """The overlay video to take a picture from: ``name`` if it is one of the session's, else
+        the one that is running at ``t`` (a session has several when cameras came and went, or
+        when recording was switched off and on), else the first."""
+        names = [f["name"] for f in self.files(sid) if f["kind"] == "overlay"]
+        if not names:
             return None
-        names = [v["name"] for v in videos]
-        chosen = name if name in names else names[0]
-        marker = next((m for m in result.get("recordings", []) if m.get("file") == chosen), None)
+        marks = sorted(
+            (
+                m
+                for m in result.get("recordings", [])
+                if m.get("file") in names and m.get("kind", "overlay") == "overlay"
+            ),
+            key=lambda m: m.get("start_s", 0.0),
+        )
+        chosen = name if name in names else None
+        if chosen is None:
+            began = [m for m in marks if t is not None and m.get("start_s", 0.0) <= t + 1e-3]
+            chosen = (began[-1] if began else marks[0])["file"] if marks else names[0]
+        marker = next((m for m in marks if m.get("file") == chosen), None)
         return {
             "file": chosen,
             "start_s": (marker or {}).get("start_s", result.get("t_start", 0.0)),
@@ -712,7 +727,7 @@ class SessionLibrary:
         res = self.analysis(sid, wait_s=10.0)
         if res["status"] != "done":
             return None
-        rec = self._recording(sid, name, res["result"])
+        rec = self._recording(sid, name, res["result"], t)
         if rec is None:
             return None
         img = self._videos.frame(self.dir(sid) / rec["file"], t - rec["start_s"], rec["fps"] or 0.0)

@@ -7,6 +7,7 @@ calibrate-extrinsics intrinsics + surveyed landmarks + clicked pixels -> full ca
 sync-offsets         flash / clap detection -> sync_offset_s values for the rig file
 init-config          write the default (spec) configuration as YAML
 devices              list the video capture devices (webcams, capture cards) connected to this Linux box
+sources              list everything connected right now: cameras, and the streams / files saved in the GUI
 track-video          track people and the ball in a video file (every frame) into text / CSV / video
 live                 track on live cameras: overlay on screen / in a browser, record, write a text log
 log                  read a tracking log written by `live` (info | show | csv)
@@ -241,6 +242,39 @@ def _cmd_devices(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sources(args: argparse.Namespace) -> int:
+    from .gui.prefs import PrefsStore
+    from .live import SourceRegistry
+
+    registry = SourceRegistry(
+        PrefsStore().saved_sources(), connected_every_s=0.0, disconnected_every_s=0.0
+    )
+    registry.refresh(wait=True)
+    rows = [(s, True) for s in registry.connected()]
+    if args.all:  # saved ones that nothing answers for right now
+        shown = {s.id for s, _ in rows}
+        rows += [
+            (info, False)
+            for saved in registry.saved()
+            if saved.id not in shown and (info := registry.get_saved(saved.id)) is not None
+        ]
+    registry.close()
+    if args.json:
+        print(json.dumps([{**s.to_dict(), "connected": ok} for s, ok in rows], indent=2))
+        return 0 if rows else 1
+    if not rows:
+        print(
+            "Nothing is connected. Plug in a camera, or add a stream / file in the GUI.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"{'ID':<18}{'KIND':<8}{'NAME':<28}{'TARGET':<44}STATUS")
+    for s, ok in rows:
+        status = "connected" if ok and s.usable else (s.error or "not connected")
+        print(f"{s.id[:16]:<18}{s.kind:<8}{s.name[:26]:<28}{s.display_target[:42]:<44}{status}")
+    return 0
+
+
 def _apply_live_overrides(cfg, args: argparse.Namespace) -> None:
     live = cfg.live
     for attr, key in (
@@ -271,7 +305,7 @@ def _apply_live_overrides(cfg, args: argparse.Namespace) -> None:
 
 def _cmd_live(args: argparse.Namespace) -> int:
     from .config import ConfigError, validate_config
-    from .live import LiveOptions, LiveSession, LiveStartError
+    from .live import LiveOptions, LiveSession, LiveStartError, SourceRegistry
 
     try:
         cfg = load_config(args.config)
@@ -280,6 +314,13 @@ def _cmd_live(args: argparse.Namespace) -> int:
     except (ConfigError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    registry = None
+    if args.saved:  # also the streams and files saved in the GUI, while they are connected
+        from .gui.prefs import PrefsStore
+
+        registry = SourceRegistry(PrefsStore().saved_sources())
+        registry.start()
+        registry.refresh(wait=True)
     opts = LiveOptions(
         out_dir=args.out,
         timestamped=not args.no_subdir,
@@ -295,12 +336,17 @@ def _cmd_live(args: argparse.Namespace) -> int:
         equipment=not args.no_equipment,
         csv=args.csv,
         announce=print,
+        follow=False if args.no_follow else None,
+        discover=registry.connected if registry is not None else None,
     )
     try:
         summary = LiveSession(cfg, opts).run()
     except LiveStartError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    finally:
+        if registry is not None:
+            registry.close()
     print(f"done: {summary.frames} frames in {summary.wall_s:.1f}s ({summary.fps:.1f} fps average)")
     return 0
 
@@ -560,6 +606,14 @@ def build_parser() -> argparse.ArgumentParser:
     dv.add_argument("--json", action="store_true")
     dv.set_defaults(func=_cmd_devices)
 
+    so = sub.add_parser(
+        "sources",
+        help="list what is connected: cameras, and the streams / files saved in the GUI",
+    )
+    so.add_argument("--all", action="store_true", help="also saved sources that are not connected")
+    so.add_argument("--json", action="store_true")
+    so.set_defaults(func=_cmd_sources)
+
     lv = sub.add_parser(
         "live",
         help="track on live cameras",
@@ -625,6 +679,16 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--no-equipment", action="store_true", help="pose only (faster)")
     lv.add_argument("--duration", type=float, help="stop after this many seconds")
     lv.add_argument("--max-frames", type=int, help="stop after this many tracked frames")
+    lv.add_argument(
+        "--saved",
+        action="store_true",
+        help="with no --devices / --rig: also use the streams and files saved in the GUI",
+    )
+    lv.add_argument(
+        "--no-follow",
+        action="store_true",
+        help="with no --devices / --rig: do not take in cameras that connect while tracking runs",
+    )
     lv.set_defaults(func=_cmd_live)
 
     gu = sub.add_parser(

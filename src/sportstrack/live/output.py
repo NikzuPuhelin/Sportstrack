@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -12,7 +13,7 @@ import numpy as np
 from ..calibration import CameraModel
 from ..types import CameraFrame, FrameResult, PersonDetection2D
 from ..viz.overlay2d import render_overlay
-from .display import MjpegServer, WindowSink, compose_mosaic, draw_hud
+from .display import MjpegServer, WindowSink, compose_mosaic, draw_hud, waiting_panel
 from .record import RecordingController
 
 logger = logging.getLogger(__name__)
@@ -25,24 +26,38 @@ FOCUS_WIDTH = (
 class OutputHub:
     """Composes the per-camera annotated frames into one picture and fans it out.
 
-    Call :meth:`submit` once per tracked frame set from the pipeline thread.  The hub tiles the
-    cameras (cameras that dropped out show a "no signal" panel), draws the status bar, then hands
-    the picture to the recorder, the browser stream and the desktop window - whichever exist.
+    Call :meth:`submit` once per tracked frame set from the pipeline thread.  The hub keeps the
+    newest annotated tile of every camera and tiles **the cameras that are connected** - a camera
+    that is not delivering simply is not in the picture (no "no signal" panel, no empty slot), and
+    it returns by itself.  Which cameras are connected is decided by ``visibility`` (a callable
+    returning their ids, normally "has delivered a frame recently"); without it a camera counts as
+    connected while its tile is newer than ``tile_ttl_s``.  The picture then goes to the recorder,
+    the browser stream and the desktop window - whichever exist.
+
+    The picture is limited to ``max_width`` pixels: the more cameras, the smaller each tile, so any
+    number of cameras fits (the focus view shows one camera at full size).  Cameras can be added
+    and removed while running.
     """
 
     def __init__(
         self,
-        camera_ids: Sequence[str],
+        camera_ids: Sequence[str] = (),
         *,
         tile_width: int = 640,
+        max_width: int | None = 1920,
+        tile_ttl_s: float = 3.0,
         window: WindowSink | None = None,
         server: MjpegServer | None = None,
         controller: RecordingController | None = None,
         sinks: Sequence[Callable[[np.ndarray], None]] = (),
         focus_sinks: Sequence[Callable[[np.ndarray], None]] = (),
+        visibility: Callable[[], Iterable[str]] | None = None,
     ):
-        self.camera_ids = list(camera_ids)
-        self.tile_width = tile_width
+        self._order = list(camera_ids)
+        self._tiles: dict[str, tuple[np.ndarray, float]] = {}
+        self._lock = threading.RLock()
+        self.tile_width, self.max_width, self.tile_ttl_s = tile_width, max_width, tile_ttl_s
+        self.visibility = visibility
         self.window, self.server, self.controller = window, server, controller
         self.sinks = list(sinks)  # extra consumers of the finished picture (e.g. the GUI)
         # ... and of the one camera a viewer picked, at full resolution (IDs readable)
@@ -52,6 +67,27 @@ class OutputHub:
         self._last_wall: float | None = None
         self.summary_text = ""
         self.frames = 0
+        self.shown: list[str] = []  # the cameras in the latest picture
+
+    # ------------------------------------------------------------------ cameras
+    @property
+    def camera_ids(self) -> list[str]:
+        """Every camera the hub knows (shown or not), in the order they were added."""
+        with self._lock:
+            return list(self._order)
+
+    def add_camera(self, camera_id: str) -> None:
+        with self._lock:
+            if camera_id not in self._order:
+                self._order.append(camera_id)
+
+    def remove_camera(self, camera_id: str) -> None:
+        with self._lock:
+            if camera_id in self._order:
+                self._order.remove(camera_id)
+            self._tiles.pop(camera_id, None)
+            if self.focus == camera_id:
+                self.focus = None
 
     @property
     def recording(self) -> bool:
@@ -63,11 +99,20 @@ class OutputHub:
 
     def set_focus(self, camera: str | None) -> str | None:
         """Also publish ``camera`` at full resolution to the focus sinks (``None`` = stop)."""
-        if camera is not None and camera not in self.camera_ids:
-            raise ValueError(f"no camera {camera!r} (have {', '.join(self.camera_ids)})")
-        self.focus = camera
+        with self._lock:
+            if camera is not None and camera not in self._order:
+                raise ValueError(f"no camera {camera!r} (have {', '.join(self._order)})")
+            self.focus = camera
         return camera
 
+    def _shown(self, now: float) -> list[str]:  # caller holds the lock
+        if self.visibility is not None:
+            live = set(self.visibility())
+        else:
+            live = {c for c, (_t, ts) in self._tiles.items() if now - ts <= self.tile_ttl_s}
+        return [c for c in self._order if c in live and c in self._tiles]
+
+    # ------------------------------------------------------------------ the picture
     def submit(
         self,
         tiles: Mapping[str, np.ndarray | None],
@@ -82,17 +127,24 @@ class OutputHub:
         self._last_wall = now
         self.frames += 1
 
-        online = sum(tiles.get(cid) is not None for cid in self.camera_ids)
-        lines = [
-            f"t={timestamp:7.2f}s",
-            f"{self.fps:4.1f} fps",
-            f"cams {online}/{len(self.camera_ids)}",
-            *info,
-        ]
+        clock = time.monotonic()
+        with self._lock:
+            for cid, tile in tiles.items():
+                if tile is None:
+                    continue  # nothing new from this camera: keep its previous tile
+                if cid not in self._order:
+                    self._order.append(cid)
+                self._tiles[cid] = (tile, clock)
+            shown = self._shown(clock)
+            pictures = {cid: self._tiles[cid][0] for cid in shown}
+        self.shown = shown
+
+        lines = [f"t={timestamp:7.2f}s", f"{self.fps:4.1f} fps", f"cams {len(shown)}", *info]
         self.summary_text = "  ".join(lines)
-        mosaic = compose_mosaic(
-            {cid: tiles.get(cid) for cid in self.camera_ids}, tile_width=self.tile_width
-        )
+        if pictures:
+            mosaic = compose_mosaic(pictures, tile_width=self.tile_width, max_width=self.max_width)
+        else:
+            mosaic = waiting_panel(self.tile_width * 2)
         draw_hud(mosaic, lines, self.recording)
         if self.controller is not None and self.controller.overlay is not None:
             self.controller.overlay.write(mosaic, timestamp)
@@ -119,6 +171,7 @@ class OutputHub:
             "summary": self.summary_text,
             "frames": self.frames,
             "fps": round(self.fps, 2),
+            "shown": list(self.shown),
         }
 
     def close(self) -> None:

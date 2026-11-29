@@ -8,7 +8,7 @@ import { applyUi, onSession, startPolling, store } from "./state.js";
 const NAV = [
   { id: "live", label: "Live", icon: "live", hash: "#/live" },
   { id: "sessions", label: "Sessions", icon: "history", hash: "#/sessions" },
-  { id: "cameras", label: "Cameras", icon: "camera", hash: "#/cameras" },
+  { id: "sources", label: "Sources", icon: "camera", hash: "#/sources" },
   { id: "settings", label: "Settings", icon: "sliders", hash: "#/settings" },
 ];
 
@@ -16,7 +16,8 @@ const ROUTES = [
   { re: /^\/live$/, nav: "live", title: "Live", load: () => import("./views/live.js") },
   { re: /^\/sessions$/, nav: "sessions", title: "Sessions", load: () => import("./views/sessions.js") },
   { re: /^\/sessions\/([^/]+)$/, nav: "sessions", title: "Replay", load: () => import("./views/replay.js") },
-  { re: /^\/cameras$/, nav: "cameras", title: "Cameras", load: () => import("./views/cameras.js") },
+  { re: /^\/sources$/, nav: "sources", title: "Sources", load: () => import("./views/sources.js") },
+  { re: /^\/cameras$/, redirect: "#/sources" },  // the page used to be called Cameras
   { re: /^\/settings$/, nav: "settings", title: "Settings", load: () => import("./views/settings.js") },
 ];
 
@@ -52,6 +53,7 @@ function parse() {
 async function navigate() {
   const hit = parse();
   if (!hit) { location.hash = "#/live"; return; }
+  if (hit.route.redirect) { location.replace(hit.route.redirect); return; }
   const token = ++navToken;
   current?.unmount?.();
   current = null;
