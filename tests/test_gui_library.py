@@ -463,6 +463,19 @@ def test_replay_takes_each_picture_from_the_overlay_video_that_was_running(tmp_p
     assert look(5.2, name="../../etc/passwd") == (128, 120)
 
 
+def test_a_sources_own_tracking_file_is_listed_and_can_be_downloaded(tmp_path):
+    root = tmp_path / "s"
+    folder = root / "20261004_100000"
+    write_rolled_session(folder)
+    (folder / "tracking_c1.jsonl").write_text((folder / "tracking.jsonl").read_text())
+    library = SessionLibrary(root)
+    kinds = {f["name"]: f["kind"] for f in library.detail("20261004_100000")["files"]}
+    assert kinds["tracking.jsonl"] == "log"  # the session's own log is still the log
+    assert kinds["tracking_c1.jsonl"] == "source_log"
+    assert library.file_path("20261004_100000", "tracking_c1.jsonl").name == "tracking_c1.jsonl"
+    assert [s["id"] for s in library.list()] == ["20261004_100000"]  # still one session
+
+
 def test_thumbnails(library):
     jpeg = library.thumbnail("20261001_100000", 200)
     assert cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape[1] == 200

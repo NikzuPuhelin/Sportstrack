@@ -295,6 +295,8 @@ def _apply_live_overrides(cfg, args: argparse.Namespace) -> None:
         live.record_overlay = True
     if args.record_raw:
         live.record_raw = True
+    if args.no_source_logs:
+        live.source_logs = False
     if args.workers is not None:
         cfg.runtime.workers = args.workers
     if args.pose_model:
@@ -665,6 +667,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--record-raw",
         action="store_true",
         help="also record each camera's raw stream + timestamps",
+    )
+    lv.add_argument(
+        "--no-source-logs",
+        action="store_true",
+        help="do not write a tracking file (tracking_<source>.jsonl) for every source "
+        "(tracking.jsonl always holds all of them)",
     )
     lv.add_argument("--codec", help="overlay video FOURCC (default mp4v)")
     lv.add_argument("--csv", action="store_true", help="also write CSV tables (3D mode)")

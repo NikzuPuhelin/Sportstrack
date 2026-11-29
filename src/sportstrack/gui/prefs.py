@@ -118,6 +118,14 @@ TUNABLES: tuple[Tunable, ...] = (
         "MJPG keeps several USB cameras within one bus's bandwidth.",
         options=("MJPG", "YUYV"),
     ),
+    Tunable(
+        "live.source_logs",
+        "Tracking file per source",
+        "Cameras",
+        "bool",
+        "Every camera, stream and video file writes its tracking data to a file of its own "
+        "(tracking_<source>.jsonl) next to the session's tracking.jsonl.",
+    ),
     # ------------------------------------------------------------------ detection
     Tunable(
         "pose.weights",

@@ -252,6 +252,9 @@ class LiveConfig:
     overlay_codec: str = "mp4v"
     raw_codec: str = "MJPG"
     raw_buffer_mb: int = 512  # memory all raw recorders together may hold for frames awaiting disk
+    # Every source writes its tracking data to a tracking file of its own (tracking_<source>.jsonl,
+    # next to the session's tracking.jsonl which holds all of them).
+    source_logs: bool = True
 
 
 @dataclass

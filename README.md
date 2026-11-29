@@ -318,10 +318,19 @@ running (window key `r`, or the **Record** button on the web page); each take is
 
 ```
 tracking.jsonl     every tracked frame, one JSON object per line, appended and flushed as it happens
+tracking_<source>.jsonl   the same, for one source alone: every camera, stream and video file gets one
 config.yaml        the tracking parameters (the complete pipeline configuration) in plain text
 summary.json       frames, fps, per-stage timings, per-camera capture stats, recorded files
 overlay_001.mp4    annotated recording (if recording)       players.csv ...   with --csv (3D)
 ```
+
+**One tracking file per source.** By default every source - a camera, a stream or a video file, there from the
+start or joined later - writes its tracking data to a tracking file of its own, `tracking_<source>.jsonl`, next to
+the session's `tracking.jsonl` (which keeps holding all of them). It is a complete tracking log in the same format,
+so everything below reads it too; its `frame_index` counts that source's own frames and `set_index` says which frame
+of `tracking.jsonl` it is. The file is finished (with its `end` record) the moment the source leaves, and a source that
+comes back continues in `tracking_<source>_2.jsonl`. Switch it off with `--no-source-logs` or in Settings
+(*Tracking file per source*). Sessions with a calibrated rig (3D) write the session's `tracking.jsonl` only.
 
 `tracking.jsonl` is plain text and crash-safe: line 1 is a header holding the tracking
 parameters (configuration, cameras and their calibrations, units, keypoint / joint names), each

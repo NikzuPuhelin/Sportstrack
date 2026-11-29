@@ -107,9 +107,10 @@ def frame2d_to_dict(r: FrameResult2D) -> dict[str, Any]:
                 else {}
             ),
         }
-    return to_jsonable(
-        {"frame_index": r.frame_index, "timestamp_s": r.timestamp, "cameras": cams}, ndigits=3
-    )
+    head: dict[str, Any] = {"frame_index": r.frame_index, "timestamp_s": r.timestamp}
+    if r.set_index is not None:
+        head["set_index"] = r.set_index
+    return to_jsonable({**head, "cameras": cams}, ndigits=3)
 
 
 def _arr(x: Any, shape: tuple[int, ...], fill: float = math.nan) -> np.ndarray:
@@ -218,7 +219,12 @@ def frame2d_from_dict(d: Mapping[str, Any]) -> FrameResult2D:
             for b in obs.get("ball_tracks", [])
         ]
         cams[cid] = CameraObservations2D(people, equipment, balls)
-    return FrameResult2D(int(d["frame_index"]), float(d["timestamp_s"]), cams)
+    return FrameResult2D(
+        int(d["frame_index"]),
+        float(d["timestamp_s"]),
+        cams,
+        None if d.get("set_index") is None else int(d["set_index"]),
+    )
 
 
 # ----------------------------------------------------------------------------- writer

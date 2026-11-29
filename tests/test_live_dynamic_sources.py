@@ -334,3 +334,66 @@ def test_the_log_header_hides_credentials(rig):
     text = (r.session.out_dir / "tracking.jsonl").read_text(encoding="utf-8")
     summary = (r.session.out_dir / "summary.json").read_text(encoding="utf-8")
     assert "hunter2" not in text and "hunter2" not in summary and "***@10.0.0.5" in text
+
+
+# ------------------------------------------------------------------------------- tracking files per source
+
+
+def test_every_source_writes_its_own_tracking_file_by_default(rig):
+    r = rig(sources={"door": "rtsp://door/live"})
+    r.cams.plug("rtsp://door/live", "rtsp://yard/live")
+    r.start()
+    assert r.shown() == ["door"]
+    r.session.add_source("yard", "rtsp://yard/live")  # a source that joins later has one too
+    assert wait_until(lambda: r.shown() == ["door", "yard"])
+    assert wait_until(lambda: (r.session.out_dir / "tracking_yard.jsonl").exists())
+    r.stop()
+    out = r.session.out_dir
+    assert sorted(p.name for p in out.glob("tracking_*.jsonl")) == [
+        "tracking_door.jsonl",
+        "tracking_yard.jsonl",
+    ]
+    combined = list(r.log().frames2d())
+    for cid in ("door", "yard"):
+        log = TrackingLog(out / f"tracking_{cid}.jsonl")
+        mine = list(log.frames2d())
+        assert mine and all(list(f.cameras) == [cid] for f in mine)
+        # the same detections as in the session's own log, frame for frame
+        in_session = [f for f in combined if cid in f.cameras]
+        assert [f.timestamp for f in mine] == [f.timestamp for f in in_session]
+        assert [f.set_index for f in mine] == [f.frame_index for f in in_session]
+        assert log.end_record()["closed_cleanly"] is True
+    summary = r.session.summary
+    assert summary["tracking_files"] == {
+        "door": ["tracking_door.jsonl"],
+        "yard": ["tracking_yard.jsonl"],
+    }
+    assert summary["cameras"]["yard"]["tracking_file"] == "tracking_yard.jsonl"
+    assert any("tracking files: 2" in m for m in r.messages)
+
+
+def test_a_source_that_is_let_go_has_its_file_completed_at_once(rig):
+    r = rig(sources={"a": "rtsp://a/x", "b": "rtsp://b/x"})
+    r.cams.plug("rtsp://a/x", "rtsp://b/x")
+    r.start()
+    assert wait_until(lambda: r.shown() == ["a", "b"])
+    assert r.session.remove_source("b")
+    b = r.session.out_dir / "tracking_b.jsonl"
+    assert wait_until(
+        lambda: b.exists() and TrackingLog(b).end_record() is not None
+    )  # while running
+    assert TrackingLog(b).end_record()["closed_cleanly"] is True
+    assert TrackingLog(r.session.out_dir / "tracking_a.jsonl").end_record() is None  # a goes on
+    r.stop()
+
+
+def test_source_files_can_be_switched_off(rig):
+    r = rig(sources={"a": "rtsp://a/x"})
+    r.cfg.live.source_logs = False
+    r.cams.plug("rtsp://a/x")
+    r.start()
+    assert wait_until(lambda: r.shown() == ["a"])
+    r.stop()
+    assert not list(r.session.out_dir.glob("tracking_*.jsonl"))
+    assert (r.session.out_dir / "tracking.jsonl").exists()  # the session's own log always is
+    assert "tracking_files" in r.session.summary and r.session.summary["tracking_files"] == {}

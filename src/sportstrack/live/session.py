@@ -59,6 +59,7 @@ from .pipeline2d import Live2DPipeline
 from .record import MemoryBudget, OverlayRecorder, RawRecorder, RecordingController
 from .rig import load_live_rig
 from .source import LiveFrameSource
+from .sourcelogs import SourceLogs
 from .sources import CAMERA, SourceInfo, mask_target
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ class LiveSession:
         self._declined: set[str] = set()  # ids a follower must not (re-)add
         self._gone_since: dict[str, float] = {}
         self._log: JsonlExporter | None = None
+        self._source_logs: SourceLogs | None = None  # one tracking file per source
         self._budget: MemoryBudget | None = None
         self._epoch = 0.0
         self._follow = False
@@ -534,6 +536,12 @@ class LiveSession:
 
         overlay_rec.on_segment = on_segment
         exporters: list[Exporter] = [log]
+        if live.source_logs and plan.mode == "2d":
+            # every source - those it started with and those that join later - gets a tracking file
+            self._source_logs = SourceLogs(
+                out, cfg, live.target_fps, device_of=lambda cid: self.devices.get(cid, "")
+            )
+            exporters.append(self._source_logs)
         if opts.csv and plan.mode == "3d":
             exporters.append(CsvExporter(out))
         exporter = MultiExporter(exporters)
@@ -587,6 +595,9 @@ class LiveSession:
         for path in controller.files():
             say(f"recorded: {path}")
         say(f"tracking log: {(out / 'tracking.jsonl').resolve()}")
+        if self._source_logs is not None and self._source_logs.paths:
+            n = sum(len(v) for v in self._source_logs.paths.values())
+            say(f"tracking files: {n} (one per source) in {out.resolve()}")
         return summary
 
     # ------------------------------------------------------------------ sources joining and leaving
@@ -679,6 +690,8 @@ class LiveSession:
         stream = CameraStream(cid, lambda: CvGrabber(spec, settings), settings)
         self._attach_raw(cid, stream)
         hub.add_camera(cid)
+        if self._source_logs is not None:
+            self._source_logs.begin(cid)
         self.devices[cid] = label
         self._ever[cid] = {"device": label}
         capture.add(stream)  # last: pictures flow only when everything is ready for them
@@ -693,6 +706,8 @@ class LiveSession:
         if controller is not None:
             controller.remove_raw(cid)
         pipeline.forget(cid)
+        if self._source_logs is not None:
+            self._source_logs.finish(cid)  # its tracking file is complete
         hub.remove_camera(cid)
         label = self.devices.pop(cid, "")
         self._gone_since.pop(cid, None)
@@ -787,9 +802,18 @@ class LiveSession:
             },
             "sets_emitted": source.sets_emitted,
             "frames_dropped_by_skew": source.frames_dropped_by_skew,
+            "tracking_files": {
+                cid: [path.name for path in paths]
+                for cid, paths in (self._source_logs.paths if self._source_logs else {}).items()
+            },
             "recorded_files": controller.files(),
             "recordings": self.recordings,
             "output_dir": str(out),
         }
+        if self._source_logs is not None:
+            for cid, info in data["cameras"].items():
+                name = self._source_logs.file_of(cid)
+                if name:
+                    info["tracking_file"] = name
         self.summary = to_jsonable(data)
         (out / "summary.json").write_text(json.dumps(self.summary, indent=2), encoding="utf-8")

@@ -212,3 +212,8 @@ def test_cli_live_overrides_reach_the_config(tmp_path):
     )
     assert live.overlay_codec == "MJPG" and live.record_overlay and live.record_raw
     assert (cfg.runtime.workers, cfg.pose.weights, cfg.equipment.weights) == (3, "p.pt", "e.pt")
+    assert live.source_logs is True  # every source writes its tracking file unless told not to
+    off = build_parser().parse_args(["live", "--demo", "--no-source-logs"])
+    cfg2 = Config()
+    _apply_live_overrides(cfg2, off)
+    assert cfg2.live.source_logs is False

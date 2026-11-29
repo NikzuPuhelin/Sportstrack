@@ -219,3 +219,5 @@ class FrameResult2D:
     frame_index: int
     timestamp: float
     cameras: dict[str, CameraObservations2D] = field(default_factory=dict)
+    # In a per-source tracking file: the frame set of the session's ``tracking.jsonl`` this belongs to.
+    set_index: int | None = None

@@ -41,6 +41,7 @@ from .record import (
 from .rig import LiveCameraSpec, LiveRig, load_live_rig
 from .session import LiveOptions, LiveSession, LiveStartError
 from .source import LiveFrameSource
+from .sourcelogs import SourceLogs, source_log_name
 from .sources import (
     SavedSource,
     SourceError,
@@ -83,6 +84,7 @@ __all__ = [
     "Snapshot",
     "SourceError",
     "SourceInfo",
+    "SourceLogs",
     "SourceRegistry",
     "SourceSpec",
     "WindowSink",
@@ -98,5 +100,6 @@ __all__ = [
     "parse_source",
     "probe_source",
     "scan_cameras",
+    "source_log_name",
     "stream_mjpeg",
 ]

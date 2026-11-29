@@ -81,9 +81,11 @@ export function mount(root, ctx, sid) {
   function downloadMenu(detail) {
     const btn = h("button", { class: "btn btn-secondary" }, icon("download", 16), "Download", icon("chevron-down", 16));
     const label = { log: "Tracking log", summary: "Summary", config: "Parameters", overlay: "Annotated video", raw: "Raw video", timestamps: "Frame times", csv: "CSV table" };
+    /* every source has a tracking file of its own: tracking_<source>.jsonl */
+    const labelOf = (f) => (f.kind === "source_log" ? `Tracking · ${f.name.replace(/^tracking_/, "").replace(/\.jsonl$/, "")}` : label[f.kind] || f.name);
     return menuButton(btn, (close) => [
-      ...detail.files.filter((f) => ["log", "summary", "config", "overlay"].includes(f.kind)).map((f) =>
-        h("a", { href: `${base}/files/${encodeURIComponent(f.name)}`, download: f.name, onclick: close }, icon("file", 18), label[f.kind] || f.name, h("span", { class: "sub" }, bytes(f.size)))),
+      ...detail.files.filter((f) => ["log", "summary", "config", "overlay", "source_log"].includes(f.kind)).map((f) =>
+        h("a", { href: `${base}/files/${encodeURIComponent(f.name)}`, download: f.name, onclick: close }, icon("file", 18), labelOf(f), h("span", { class: "sub" }, bytes(f.size)))),
       h("a", { href: `${base}/export.zip`, download: `${sid}-tables.zip`, onclick: close }, icon("grid", 18), "Tables (CSV)", h("span", { class: "sub" }, ".zip")),
     ]);
   }

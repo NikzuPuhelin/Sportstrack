@@ -503,6 +503,8 @@ class SessionLibrary:
             return "summary"
         if name == "config.yaml":
             return "config"
+        if name.startswith("tracking_") and name.endswith(".jsonl"):
+            return "source_log"  # one source's own tracking file
         if name.startswith("overlay_") and name.endswith((".mp4", ".avi")):
             return "overlay"
         if name.startswith("raw_") and name.endswith((".mp4", ".avi")):
