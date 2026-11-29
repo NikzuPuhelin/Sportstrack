@@ -23,7 +23,7 @@ sudo ./packaging/install.sh                      # for every user: a service run
 ./packaging/install.sh                           # for you only, no root: a user service, started when you log in
 
 # or straight from GitHub (when the repository is public)
-curl -fsSL https://raw.githubusercontent.com/NikzuPuhelin/replaymaster/main/packaging/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/NikzuPuhelin/ReplayMaster/main/packaging/install.sh | sudo bash
 ```
 
 It takes a few minutes (PyTorch is the big download) and does, in this order - each step can be switched off, and

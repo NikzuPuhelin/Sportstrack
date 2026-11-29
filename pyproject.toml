@@ -17,9 +17,9 @@ models = ["ultralytics", "sahi"]  # the detection stack: real footage and live t
 all = ["ultralytics", "sahi", "rerun-sdk"]
 
 [project.urls]
-Homepage = "https://github.com/NikzuPuhelin/replaymaster"
-Issues = "https://github.com/NikzuPuhelin/replaymaster/issues"
-Changelog = "https://github.com/NikzuPuhelin/replaymaster/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/NikzuPuhelin/ReplayMaster"
+Issues = "https://github.com/NikzuPuhelin/ReplayMaster/issues"
+Changelog = "https://github.com/NikzuPuhelin/ReplayMaster/blob/main/CHANGELOG.md"
 
 [project.scripts]
 sportstrack = "sportstrack.cli:main"

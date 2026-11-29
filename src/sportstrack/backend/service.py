@@ -158,7 +158,7 @@ def build_unit(spec: ServiceSpec) -> str:
     lines = [
         "[Unit]",
         "Description=ReplayMaster tracking backend",
-        "Documentation=https://github.com/NikzuPuhelin/replaymaster",
+        "Documentation=https://github.com/NikzuPuhelin/ReplayMaster",
         "After=network-online.target",
         "Wants=network-online.target",
         "",

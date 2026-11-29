@@ -2,7 +2,7 @@
 # ReplayMaster backend installer.
 #
 #   ./packaging/install.sh                      from a checkout: installs this version
-#   curl -fsSL https://raw.githubusercontent.com/NikzuPuhelin/replaymaster/main/packaging/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/NikzuPuhelin/ReplayMaster/main/packaging/install.sh | sudo bash
 #   ./packaging/install.sh --help               every option
 #
 # What it does, in order (and can be run again at any time: it updates what is there and keeps your settings):
@@ -18,7 +18,7 @@
 set -eEuo pipefail
 umask 022 # the service user must be able to read what root installs
 
-REPO="NikzuPuhelin/replaymaster"
+REPO="NikzuPuhelin/ReplayMaster"
 MIN_PYTHON="3.10"
 
 usage() {
