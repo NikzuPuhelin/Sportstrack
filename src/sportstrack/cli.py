@@ -12,6 +12,7 @@ track-video          track people and the ball in a video file (every frame) int
 live                 track on live cameras: overlay on screen / in a browser, record, write a text log
 log                  read a tracking log written by `live` (info | show | csv)
 gui                  the graphical interface: live view, session replay, cameras, settings
+aivideo              tracking data for video-generating AI models, and replays made from it (models | scan | pack | preview | demo | run | verify)
 serve                run the backend headless (a service): the server without a browser, REPLAYMASTER_* settings
 doctor               check that this machine is ready to run the backend, and how to fix what is not
 health               ask a running backend whether it is alive / ready (for installers, Docker, monitoring)
@@ -752,9 +753,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gu.set_defaults(func=_cmd_gui)
 
+    from .aivideo.cli import add_parsers as add_aivideo_parsers
     from .backend.cli import add_parsers as add_backend_parsers
     from .evaluation.cli import add_parsers as add_evaluation_parsers
 
+    add_aivideo_parsers(sub)
     add_backend_parsers(sub)
     add_evaluation_parsers(sub)
 
