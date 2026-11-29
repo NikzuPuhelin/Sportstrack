@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..backend import paths
 from ..config import Config, ConfigError, validate_config
 from ..live.sources import SavedSource
 
@@ -37,13 +38,13 @@ APP_DIR = "replaymaster"
 
 
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / APP_DIR
+    """Saved settings: ``REPLAYMASTER_CONFIG_DIR``, else ``$XDG_CONFIG_HOME/replaymaster``."""
+    return paths.config_dir()
 
 
 def cache_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / APP_DIR
+    """What can be rebuilt: ``REPLAYMASTER_CACHE_DIR``, else ``$XDG_CACHE_HOME/replaymaster``."""
+    return paths.cache_dir()
 
 
 # ----------------------------------------------------------------------------- tunables

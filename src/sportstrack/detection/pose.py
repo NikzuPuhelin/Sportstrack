@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 
+from ..backend.weights import resolve_weights
 from ..config import PoseConfig
 from ..skeleton import NUM_KEYPOINTS
 from ..types import CameraFrame, PersonDetection2D
@@ -74,7 +75,7 @@ class YoloPoseTracker:
             ) from e
         self.cfg = cfg
         self.camera_id = camera_id
-        self.model = YOLO(cfg.weights)
+        self.model = YOLO(resolve_weights(cfg.weights))
         self._device = resolve_device(cfg.device)
 
     def reset(self) -> None:

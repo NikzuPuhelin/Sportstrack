@@ -55,6 +55,10 @@ class SessionManager:
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
         self._session: LiveSession | None = None
+        # counted over the manager's whole life (not reset per session): a backend that keeps itself running
+        # tells "somebody stopped it" from "it ended" by them
+        self.starts = 0
+        self.stop_requests = 0
         self._reset()
         self.state = "idle"
 
@@ -195,6 +199,7 @@ class SessionManager:
             self.focus_publisher.reset()
             self._session = self._session_cls(cfg, opts)
             self._thread = threading.Thread(target=self._run, name="gui-session", daemon=True)
+            self.starts += 1
             self._thread.start()
         return self.status()
 
@@ -231,6 +236,7 @@ class SessionManager:
             if not self.active or session is None:
                 return self.status()
             self.state = "stopping"
+            self.stop_requests += 1
         session.stop()
         if thread is not None:
             thread.join(timeout)

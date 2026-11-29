@@ -194,6 +194,20 @@ def test_states_follow_the_first_picture(mgr):
     assert mgr.publisher.wait_frame(-1, 0.1)[1] is not None  # the picture reached the viewers
 
 
+def test_starts_and_stops_are_counted_over_the_managers_whole_life(mgr):
+    """What lets a backend that keeps itself tracking tell "somebody stopped it" from "it ended"."""
+    assert (mgr.starts, mgr.stop_requests) == (0, 0)
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["state"] == "live")
+    mgr.stop()
+    assert (mgr.starts, mgr.stop_requests) == (1, 1)
+    mgr.stop()  # nothing is running: that is not a stop
+    assert mgr.stop_requests == 1
+    mgr.start({"source": "demo"})
+    wait_for(lambda: mgr.status()["state"] == "live")
+    assert (mgr.starts, mgr.stop_requests) == (2, 1)  # (a new session does not reset them)
+
+
 def test_status_reflects_the_running_session(mgr):
     t = 4.37
     FakeSession.results = [

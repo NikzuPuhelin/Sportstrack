@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from ..backend.weights import resolve_weights
 from ..config import EquipmentConfig
 from ..types import CameraFrame, EquipmentDetection2D
 from .device import resolve_device
@@ -61,7 +62,7 @@ class YoloEquipmentDetector:
             raise ImportError(
                 "ultralytics is required for equipment detection: pip install 'sportstrack[models]'"
             ) from e
-        self.model = YOLO(self.cfg.weights)
+        self.model = YOLO(resolve_weights(self.cfg.weights))
         names = dict(self.model.names)
         self._class_ids = [i for i, n in names.items() if n in self._labels]
         if not self._class_ids:
@@ -79,7 +80,7 @@ class YoloEquipmentDetector:
             ) from e
         self._sahi_model = AutoDetectionModel.from_pretrained(
             model_type="ultralytics",
-            model_path=self.cfg.weights,
+            model_path=resolve_weights(self.cfg.weights),
             confidence_threshold=self.cfg.conf_min,
             device=resolve_device(self.cfg.device),
         )

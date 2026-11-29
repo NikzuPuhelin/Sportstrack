@@ -12,6 +12,12 @@ track-video          track people and the ball in a video file (every frame) int
 live                 track on live cameras: overlay on screen / in a browser, record, write a text log
 log                  read a tracking log written by `live` (info | show | csv)
 gui                  the graphical interface: live view, session replay, cameras, settings
+serve                run the backend headless (a service): the server without a browser, REPLAYMASTER_* settings
+doctor               check that this machine is ready to run the backend, and how to fix what is not
+health               ask a running backend whether it is alive / ready (for installers, Docker, monitoring)
+models               the model weights: list, fetch (checked against checksums), verify, path
+service              install the backend as a systemd service (install | uninstall | status | print)
+token                show the access token / the link that signs a browser in to a backend on the network
 evaluate             score a tracking result against ground truth - or check it without any
 benchmark            run the simulated NFL-style play (22 players in contact, a ball) and score it
 """
@@ -27,6 +33,7 @@ from pathlib import Path
 
 import yaml
 
+from . import __version__
 from .config import dump_config, load_config
 
 
@@ -492,6 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("-v", "--verbose", action="count", default=0, help="-v info, -vv debug")
+    p.add_argument("-V", "--version", action="version", version=f"sportstrack {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("demo", help="run on a synthetic scene")
@@ -744,8 +752,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gu.set_defaults(func=_cmd_gui)
 
+    from .backend.cli import add_parsers as add_backend_parsers
     from .evaluation.cli import add_parsers as add_evaluation_parsers
 
+    add_backend_parsers(sub)
     add_evaluation_parsers(sub)
 
     lg = sub.add_parser("log", help="read a tracking log written by `live`")

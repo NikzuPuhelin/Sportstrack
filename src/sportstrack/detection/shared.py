@@ -36,6 +36,7 @@ from typing import Any
 
 import numpy as np
 
+from ..backend.weights import resolve_weights
 from ..config import EquipmentConfig, PoseConfig
 from ..skeleton import NUM_KEYPOINTS
 from ..types import CameraFrame, EquipmentDetection2D, PersonDetection2D
@@ -75,7 +76,7 @@ def shared_model(weights: str, device: str) -> tuple[Any, threading.Lock]:
                     "ultralytics is required for real inference: pip install 'sportstrack[models]'"
                 ) from exc
             logger.info("loading %s once for every camera", weights)
-            _MODELS[key] = (YOLO(weights), threading.Lock())
+            _MODELS[key] = (YOLO(resolve_weights(weights)), threading.Lock())
         return _MODELS[key]
 
 

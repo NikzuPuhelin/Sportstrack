@@ -37,6 +37,7 @@ import numpy as np
 import yaml
 
 from . import __version__
+from .backend.weights import resolve_weights
 from .clipio import (
     BALL_COLUMNS,
     CANDIDATE_COLUMNS,
@@ -190,7 +191,10 @@ def _device_name(cfg: Config) -> str:
 
 def _header(cfg: Config, opts: ClipOptions, info: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Every parameter of the run, grouped for the text file, ``parameters.yaml`` and the log."""
-    pose_w, eq_w = Path(cfg.pose.weights), Path(cfg.equipment.weights)
+    pose_w = Path(
+        resolve_weights(cfg.pose.weights, fetch_missing=False)
+    )  # (the file is hashed below)
+    eq_w = Path(resolve_weights(cfg.equipment.weights, fetch_missing=False))
     notes = {f"note{i}": text for i, text in enumerate(opts.notes, start=1)}
     return {
         "run": {

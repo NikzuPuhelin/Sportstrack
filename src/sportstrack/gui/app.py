@@ -20,6 +20,7 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import platform
 import re
 import socket
@@ -65,6 +66,10 @@ CSP = (
     "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
 TOKEN_COOKIE = "rm_token"
+PUBLIC_PATHS = (
+    "/healthz",
+    "/readyz",
+)  # answered without a Host name or token: they reveal (almost) nothing
 
 
 class HttpError(Exception):
@@ -178,6 +183,12 @@ class GuiApp:
         self.token = token
         self.bind_host = bind_host
         self.last_seen: float | None = None  # monotonic time of the last browser request
+        self.backend_settings = (
+            None  # what `sportstrack serve` runs with (the readiness checks use it)
+        )
+        self._started_at = time.time()
+        self._reports: dict[str, tuple[float, Any]] = {}
+        self._reports_lock = threading.Lock()
         hostname = socket.gethostname().lower()
         self._hosts = {
             "localhost",
@@ -198,15 +209,41 @@ class GuiApp:
         name = _host_name(host_header)
         return name in self._hosts or (self._allow_ips and _is_ip(name))
 
-    def token_ok(self, cookie_header: str | None, query_token: str | None) -> bool:
+    def token_ok(
+        self,
+        cookie_header: str | None,
+        query_token: str | None,
+        authorization: str | None = None,
+    ) -> bool:
         if not self.token:
             return True
         candidates = [query_token or ""]
+        scheme, _, bearer = (authorization or "").strip().partition(" ")
+        if scheme.lower() == "bearer":
+            candidates.append(
+                bearer.strip()
+            )  # scripts and monitors: `Authorization: Bearer <token>`
         for part in (cookie_header or "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == TOKEN_COOKIE:
                 candidates.append(v)
         return any(hmac.compare_digest(c.encode(), self.token.encode()) for c in candidates if c)
+
+    # ------------------------------------------------------------------ readiness
+    def readiness(self, *, everything: bool = False, max_age_s: float = 5.0):
+        """The readiness report - the checks that say whether the backend can do its job (``everything``:
+        all of them) - kept for a few seconds, so a probe that asks every second costs nothing."""
+        from ..backend.doctor import CHECKS, READINESS, run_checks
+
+        key = "all" if everything else "ready"
+        with self._reports_lock:
+            hit = self._reports.get(key)
+            if hit and time.monotonic() - hit[0] < max_age_s:
+                return hit[1]
+            only = [n for n in CHECKS if n != "network"] if everything else READINESS
+            report = run_checks(self.backend_settings, only=only, deep=False, serving=True)
+            self._reports[key] = (time.monotonic(), report)
+            return report
 
     # ------------------------------------------------------------------ routing
     def _route(self, method: str, pattern: str):
@@ -273,6 +310,43 @@ class GuiApp:
                     "models_installed": importlib.util.find_spec("ultralytics") is not None,
                     "settings_file": str(self.prefs.path),
                     "secured": bool(self.token),
+                }
+            )
+
+        # ---- backend health: what a service manager, Docker or Kubernetes asks
+        def uncached(body: dict, status: int = 200) -> Response:
+            resp = json_response(body, status)
+            resp.headers["Cache-Control"] = "no-store"  # (a proxy in front must not answer for us)
+            return resp
+
+        @r("GET", r"/healthz")
+        def healthz(req):
+            """Alive: the process answers.  Needs no token and no Host name, and tells nothing."""
+            return uncached({"status": "ok", "version": __version__})
+
+        @r("GET", r"/readyz")
+        def readyz(req):
+            """Ready: the backend can do its job (models and folders in place).  200 or 503, and only the
+            names and states of the checks - the details are behind the token at /api/backend."""
+            report = self.readiness()
+            body = {"ready": report.ok, "checks": {c.id: c.status for c in report.checks}}
+            return uncached(body, 200 if report.ok else 503)
+
+        @r("GET", r"/api/backend")
+        def backend(req):
+            report = self.readiness(everything=True, max_age_s=30.0)
+            session = self.manager.status()
+            return json_response(
+                {
+                    "name": APP_NAME,
+                    "version": __version__,
+                    "pid": os.getpid(),
+                    "uptime_s": round(time.time() - self._started_at, 1),
+                    "sessions_dir": str(self.prefs.sessions_dir),
+                    "session": {
+                        k: session.get(k) for k in ("state", "mode", "error", "last_session_id")
+                    },
+                    "report": report.to_dict(),
                 }
             )
 
@@ -696,6 +770,11 @@ def _make_handler(app: GuiApp, server: GuiServer):
             url = urlparse(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
+                if url.path in PUBLIC_PATHS and self.command in ("GET", "HEAD"):
+                    self._send(
+                        app.dispatch(Request(self.command, url.path, query, self.headers, b""))
+                    )
+                    return  # (a probe is not a browser: it does not keep the window "open" either)
                 app.last_seen = time.monotonic()
                 if not app.host_ok(self.headers.get("Host")):
                     raise HttpError(403, "unexpected Host header")
@@ -712,7 +791,9 @@ def _make_handler(app: GuiApp, server: GuiServer):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                if not app.token_ok(self.headers.get("Cookie"), None):
+                if not app.token_ok(
+                    self.headers.get("Cookie"), None, self.headers.get("Authorization")
+                ):
                     raise HttpError(
                         401, "access token required: open the URL printed by `sportstrack gui`"
                     )
