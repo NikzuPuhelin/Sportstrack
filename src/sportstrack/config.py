@@ -214,6 +214,9 @@ class RuntimeConfig:
     """Execution behaviour: concurrency, fault tolerance and progress reporting."""
 
     workers: int = 1  # per-camera inference threads (1 = sequential); torch releases the GIL
+    # The precision the models run in: "auto" measures float32 against bfloat16 on this machine once and
+    # keeps the faster (bfloat16 needs AMX / AVX512-BF16 and is 2-3x faster there), or force "fp32" / "bf16".
+    precision: str = "auto"
     max_camera_failures: int = 30  # consecutive per-camera errors before the run aborts
     log_every_frames: int = 100  # progress log cadence (0 = never)
 
@@ -252,6 +255,9 @@ class LiveConfig:
     overlay_codec: str = "mp4v"
     raw_codec: str = "MJPG"
     raw_buffer_mb: int = 512  # memory all raw recorders together may hold for frames awaiting disk
+    # Pictures tracked at the same time in a 2D session: model copies that predict in parallel (what
+    # keeps every core of a CPU busy).  0 = automatic: one per CPU core (at most 8), 1 on a GPU.
+    inference_workers: int = 0
     # Every source writes its tracking data to a tracking file of its own (tracking_<source>.jsonl,
     # next to the session's tracking.jsonl which holds all of them).
     source_logs: bool = True
@@ -322,6 +328,11 @@ def validate_config(cfg: Config) -> Config:
         (cfg.live.raw_buffer_mb >= 16, "live.raw_buffer_mb must be >= 16"),
         (cfg.live.source_poll_s > 0, "live.source_poll_s must be > 0"),
         (cfg.runtime.workers >= 1, "runtime.workers must be >= 1"),
+        (
+            cfg.runtime.precision in {"auto", "fp32", "bf16"},
+            "runtime.precision must be auto / fp32 / bf16",
+        ),
+        (cfg.live.inference_workers >= 0, "live.inference_workers must be >= 0 (0 = automatic)"),
         (cfg.runtime.max_camera_failures >= 1, "runtime.max_camera_failures must be >= 1"),
         (
             set(cfg.export.formats) <= {"json", "csv", "jsonl"},

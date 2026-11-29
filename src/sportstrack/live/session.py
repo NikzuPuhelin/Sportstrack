@@ -139,6 +139,7 @@ class LiveSession:
         self._gone_since: dict[str, float] = {}
         self._log: JsonlExporter | None = None
         self._source_logs: SourceLogs | None = None  # one tracking file per source
+        self._rig = False
         self._budget: MemoryBudget | None = None
         self._epoch = 0.0
         self._follow = False
@@ -179,6 +180,20 @@ class LiveSession:
             loop_files=True,  # a file standing in for a camera should behave like a live source
         )  # fmt: skip
 
+    def _inference_workers(self) -> int:
+        """How many pictures are predicted at the same time: ``live.inference_workers`` (0 = automatic);
+        a calibrated 3D rig works on one frame set at a time, its cameras on ``runtime.workers``
+        threads."""
+        if self._rig:
+            return max(1, self.cfg.runtime.workers)
+        n = self.cfg.live.inference_workers
+        if n <= 0:
+            from ..detection.device import resolve_device
+            from ..detection.runtime import auto_workers
+
+            n = auto_workers(resolve_device(self.cfg.pose.device))
+        return n
+
     def _real_detectors(self, ids: list[str]) -> tuple[dict, dict]:
         """The trackers of ``ids``: views of one pose model and one equipment model shared by every
         camera (memory and start-up time do not grow with the number of cameras); a setup that
@@ -195,9 +210,18 @@ class LiveSession:
             )
 
             cfg = self.cfg
+            workers = self._inference_workers()
+            if workers > 1 and self._pose_group is None:
+                from ..detection.runtime import set_intra_op_threads
+
+                set_intra_op_threads(
+                    workers
+                )  # the cores are shared between the pictures predicted at once
             try:
                 if self._pose_group is None:
-                    self._pose_group = PoseGroup(cfg.pose)
+                    self._pose_group = PoseGroup(
+                        cfg.pose, replicas=workers, precision=cfg.runtime.precision
+                    )
                 pose: dict[str, Any] = {c: PoseView(self._pose_group, c) for c in ids}
             except GroupUnsupportedError as exc:
                 logger.warning("%s: using one pose model per camera", exc)
@@ -208,7 +232,9 @@ class LiveSession:
             else:
                 try:
                     if self._equipment_group is None:
-                        self._equipment_group = EquipmentGroup(cfg.equipment)
+                        self._equipment_group = EquipmentGroup(
+                            cfg.equipment, replicas=workers, precision=cfg.runtime.precision
+                        )
                     equip = {c: EquipmentView(self._equipment_group, c) for c in ids}
                 except GroupUnsupportedError as exc:
                     logger.warning("%s: using one equipment model per camera", exc)
@@ -317,6 +343,7 @@ class LiveSession:
 
         ids = list(sources)
         settings = {c: self._settings_for(models[c] if models else None) for c in ids}
+        self._rig = bool(models)  # (a calibrated rig works on one frame set at a time)
         pose, equip = self._real_detectors(ids)
         return _Plan(
             mode="3d" if models else "2d",
@@ -559,7 +586,10 @@ class LiveSession:
                 overlay=LiveOverlay(plan.cameras, hub),
             )  # fmt: skip
         else:
-            pipeline = Live2DPipeline(cfg, source, plan.pose, plan.equipment, exporter, hub)
+            pipeline = Live2DPipeline(
+                cfg, source, plan.pose, plan.equipment, exporter, hub,
+                workers=self._inference_workers() if self._pose_group is not None else 1,
+            )  # fmt: skip
         self.pipeline = pipeline
 
         restore = self._install_signal_handlers() if opts.install_signal_handlers else None

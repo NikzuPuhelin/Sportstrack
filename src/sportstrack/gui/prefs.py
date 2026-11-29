@@ -268,11 +268,31 @@ TUNABLES: tuple[Tunable, ...] = (
     ),
     # ------------------------------------------------------------------ performance
     Tunable(
-        "runtime.workers",
-        "Detection threads",
+        "live.inference_workers",
+        "Pictures tracked at once",
         "Performance",
         "int",
-        "Cameras processed in parallel. Usually worth raising with 3-4 cameras.",
+        "How many pictures are processed at the same time (0 = automatic: one per CPU core, one on a GPU). "
+        "This is what keeps every core busy.",
+        0,
+        16,
+        1,
+    ),
+    Tunable(
+        "runtime.precision",
+        "Model precision",
+        "Performance",
+        "select",
+        "Automatic measures float32 against bfloat16 once and keeps the faster; bfloat16 is 2-3x faster on "
+        "CPUs with AMX / AVX512-BF16 and finds the same people.",
+        options=("auto", "fp32", "bf16"),
+    ),
+    Tunable(
+        "runtime.workers",
+        "Detection threads (3D rigs)",
+        "Performance",
+        "int",
+        "Cameras of a calibrated 3D rig processed in parallel. Usually worth raising with 3-4 cameras.",
         1,
         8,
         1,

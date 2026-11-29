@@ -13,7 +13,10 @@ forty.  Here the weights are loaded **once** per file and shared:
 
 :class:`PoseView` and :class:`EquipmentView` are one camera's window on a group and satisfy the
 pipeline's ``PoseTracker`` / ``EquipmentDetector`` protocols, so nothing else has to know.  Inference
-on the shared model is serialised with a lock (the weights are shared, the pictures are not).
+on a model is serialised (the weights are shared, the pictures are not) - unless the group was given
+**replicas**: copies of the model that predict at the same time, which is how a CPU keeps all its cores busy
+(see :class:`ModelPool` and :meth:`PoseGroup.infer_many`).  The prediction itself can run in bfloat16 on a
+CPU that is fast at it (:mod:`.runtime`), and pictures of different sizes are never batched together.
 
 Needs the ``models`` extra.  A tracker setup this module cannot reproduce outside Ultralytics' own
 predictor (re-identification, exotic trackers) raises :class:`GroupUnsupportedError`; the caller then
@@ -22,10 +25,13 @@ falls back to one :class:`~sportstrack.detection.pose.YoloPoseTracker` per camer
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import inspect
 import logging
+import queue
 import threading
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Any
 
 import numpy as np
@@ -36,6 +42,13 @@ from ..types import CameraFrame, EquipmentDetection2D, PersonDetection2D
 from .device import resolve_device
 from .equipment import parse_detect_results
 from .pose import _to_numpy
+from .runtime import (
+    choose_precision,
+    group_by_shape,
+    half_kwargs,
+    inference_context,
+    time_predictions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +83,66 @@ def forget_models() -> None:
     """Drop the cached weights (tests, or to hand the memory back)."""
     with _MODELS_LOCK:
         _MODELS.clear()
+        _POOLS.clear()
+
+
+class ModelPool:
+    """Copies of one model that can predict at the same time.  A thread leases a copy for as long as it
+    predicts (:meth:`lease`) and waits when all of them are busy; a pool of one is a lock."""
+
+    def __init__(self, models: list[Any], grow: Callable[[], Any] | None = None):
+        self._free: queue.Queue[Any] = queue.Queue()
+        self._grow, self._lock = grow, threading.Lock()
+        self.size = 0
+        for model in models:
+            self._add(model)
+
+    def _add(self, model: Any) -> None:
+        self.size += 1
+        self._free.put(model)
+
+    def first(self) -> Any:
+        """A model of the pool, for what every copy has in common (class names ...)."""
+        with self.lease() as model:
+            return model
+
+    def grow_to(self, n: int) -> None:
+        """At least ``n`` copies (more are made from the first, which is never taken away)."""
+        with self._lock:
+            while self._grow is not None and self.size < n:
+                self._add(self._grow())
+
+    @contextlib.contextmanager
+    def lease(self) -> Iterator[Any]:
+        model = self._free.get()
+        try:
+            yield model
+        finally:
+            self._free.put(model)
+
+
+_POOLS: dict[tuple[str, str], ModelPool] = {}
+
+
+def _clone(model: Any) -> Any:
+    """Another handle on the same weights with a predictor (and so a fused copy of the network) of its
+    own: Ultralytics sets that up on first use, so a copy made before the first use gets its own."""
+    twin = copy.copy(model)
+    twin.predictor = None
+    return twin
+
+
+def shared_pool(weights: str, device: str, replicas: int = 1) -> ModelPool:
+    """The pool of ``weights`` on ``device`` with at least ``replicas`` copies; every group that asks for
+    the same weights leases from the same pool.  The weights are read from disk once."""
+    key = (str(weights), str(device))
+    base, _lock = shared_model(weights, device)
+    with _MODELS_LOCK:
+        pool = _POOLS.get(key)
+        if pool is None:
+            pool = _POOLS[key] = ModelPool([base], grow=lambda: _clone(base))
+    pool.grow_to(max(1, int(replicas)))
+    return pool
 
 
 # ----------------------------------------------------------------------------- trackers
@@ -99,7 +172,91 @@ def make_tracker(tracker_cfg: str, device: str) -> Any:  # pragma: no cover - ne
 # ----------------------------------------------------------------------------- people
 
 
-class PoseGroup:
+class _Predictor:
+    """What :class:`PoseGroup` and :class:`EquipmentGroup` share: a pool of models, the precision they run
+    in, and predictions that never batch pictures of different sizes."""
+
+    cfg: Any
+    _device: str
+
+    def _setup(
+        self,
+        weights: str,
+        imgsz: int,
+        model: Any,
+        lock: threading.Lock | None,
+        replicas: int,
+        precision: str,
+        probe_kwargs: dict[str, Any],
+    ) -> None:
+        self._kwargs = {"imgsz": imgsz, "verbose": False, "device": self._device, **probe_kwargs}
+        self._ext_lock = (
+            lock if model is not None else None
+        )  # (an injected model brings its own lock)
+        if isinstance(model, ModelPool):  # replicas handed in (tests, or a pool made elsewhere)
+            self._pool = model
+        elif model is not None:
+            self._pool = ModelPool([model])
+        else:
+            self._pool = shared_pool(weights, self._device, replicas)
+        self._precision = "fp32"
+        self._extra = half_kwargs(self._device, precision)
+
+        def probe(which: str) -> float:
+            dummy = np.zeros((int(imgsz * 0.6) // 32 * 32 or 32, imgsz, 3), np.uint8)
+            with self._pool.lease() as m, inference_context(which, self._device):
+                return time_predictions(lambda: m.predict(dummy, **self._kwargs), runs=3)
+
+        self._precision = choose_precision(
+            precision, self._device, probe, (weights, self._device, imgsz)
+        )
+
+    @property
+    def precision(self) -> str:
+        """``"bf16"`` or ``"fp32"``: what the models run in."""
+        return self._precision
+
+    @property
+    def replicas(self) -> int:
+        """How many pictures can be predicted at the same time."""
+        return self._pool.size
+
+    def _predict_batch(self, images: list[np.ndarray]) -> list[Any]:
+        """One batch of pictures of one size."""
+        with contextlib.ExitStack() as stack:
+            if self._ext_lock is not None:
+                stack.enter_context(self._ext_lock)
+            model = stack.enter_context(self._pool.lease())
+            stack.enter_context(inference_context(self._precision, self._device))
+            return list(model.predict(images, batch=len(images), **self._kwargs, **self._extra))
+
+    def _predict(self, images: list[np.ndarray]) -> list[Any]:
+        """Results in the order of ``images``; pictures of one size share a batch, others never do."""
+        out: list[Any] = [None] * len(images)
+        for idx in group_by_shape(images):
+            for i, result in zip(idx, self._predict_batch([images[i] for i in idx]), strict=True):
+                out[i] = result
+        return out
+
+    def _predict_safely(self, images: list[np.ndarray], what: str) -> list[Any | None]:
+        """:meth:`_predict`; if a batch fails, every picture on its own, and ``None`` for one that cannot be
+        predicted - one bad picture never costs the other cameras their frame."""
+        try:
+            return self._predict(images)
+        except Exception:
+            logger.warning(
+                "batched %s inference failed; retrying camera by camera", what, exc_info=True
+            )
+        results: list[Any | None] = []
+        for img in images:
+            try:
+                results.append(self._predict([img])[0])
+            except Exception:
+                results.append(None)
+        return results
+
+
+class PoseGroup(_Predictor):
     """People detection + tracking for many cameras on one model (see the module docstring)."""
 
     def __init__(
@@ -109,12 +266,14 @@ class PoseGroup:
         model: Any = None,
         lock: threading.Lock | None = None,
         tracker_factory: Callable[[], Any] | None = None,
+        replicas: int = 1,
+        precision: str = "fp32",
     ):
         self.cfg = cfg
         self._device = resolve_device(cfg.device)
-        if model is None:
-            model, lock = shared_model(cfg.weights, self._device)
-        self.model, self._lock = model, lock or threading.Lock()
+        self._setup(
+            cfg.weights, cfg.imgsz, model, lock, replicas, precision, {"conf": cfg.person_conf_min}
+        )
         self._factory = tracker_factory or (lambda: make_tracker(cfg.tracker, self._device))
         self._factory()  # fail now, not on the first frame, if this setup cannot be shared
         self._trackers: dict[str, Any] = {}
@@ -147,19 +306,6 @@ class PoseGroup:
             return list(self._trackers)
 
     # ------------------------------------------------------------------ detection
-    def _predict(self, images: list[np.ndarray]) -> list[Any]:
-        with self._lock:
-            return list(
-                self.model.predict(
-                    images,
-                    imgsz=self.cfg.imgsz,
-                    conf=self.cfg.person_conf_min,
-                    batch=len(images),
-                    verbose=False,
-                    device=self._device,
-                )
-            )
-
     def _people(self, camera_id: str, result: Any, image: np.ndarray) -> list[PersonDetection2D]:
         det = result.boxes.cpu().numpy() if getattr(result, "boxes", None) is not None else None
         tracks = self._tracker(camera_id).update(det, image) if det is not None else []
@@ -171,39 +317,41 @@ class PoseGroup:
         self.failures[camera_id] = 0
         return self._people(camera_id, result, frame.image)
 
-    def track_many(self, frames: Mapping[str, CameraFrame]) -> dict[str, list[PersonDetection2D]]:
-        """The people of every camera of a frame set, detected in one batched pass.
-
-        A camera whose picture cannot be processed contributes nothing for this frame (and is
-        counted in :attr:`failures`) instead of costing everybody else their frame."""
+    def infer_many(self, frames: Mapping[str, CameraFrame]) -> dict[str, Any | None]:
+        """The raw detections of every camera of a frame set (``None`` for a picture that could not be
+        predicted).  This is the half of :meth:`track_many` that holds no per-camera state: any number of
+        threads may call it at the same time, up to the number of :attr:`replicas`."""
         ids = list(frames)
         if not ids:
             return {}
-        images = [frames[c].image for c in ids]
-        try:
-            results = self._predict(images)
-        except Exception:
-            logger.warning(
-                "batched pose inference failed; retrying camera by camera", exc_info=True
-            )
-            results = []
-            for img in images:
-                try:
-                    results.append(self._predict([img])[0])
-                except Exception:
-                    results.append(None)
+        results = self._predict_safely([frames[c].image for c in ids], "pose")
+        return dict(zip(ids, results, strict=True))
+
+    def associate_many(
+        self, frames: Mapping[str, CameraFrame], raw: Mapping[str, Any | None]
+    ) -> dict[str, list[PersonDetection2D]]:
+        """Give raw detections their track IDs: every camera's tracker takes in its frame.  Frames of one
+        camera must arrive here in the order they were taken."""
         out: dict[str, list[PersonDetection2D]] = {}
-        for cid, img, result in zip(ids, images, results, strict=True):
+        for cid, frame in frames.items():
             try:
+                result = raw.get(cid)
                 if result is None:
                     raise RuntimeError("inference failed")
-                out[cid] = self._people(cid, result, img)
+                out[cid] = self._people(cid, result, frame.image)
                 self.failures[cid] = 0
             except Exception as exc:
                 self.failures[cid] = self.failures.get(cid, 0) + 1
                 logger.warning("pose/%s failed (%d in a row): %r", cid, self.failures[cid], exc)
                 out[cid] = []
         return out
+
+    def track_many(self, frames: Mapping[str, CameraFrame]) -> dict[str, list[PersonDetection2D]]:
+        """The people of every camera of a frame set, detected in batched passes.
+
+        A camera whose picture cannot be processed contributes nothing for this frame (and is
+        counted in :attr:`failures`) instead of costing everybody else their frame."""
+        return self.associate_many(frames, self.infer_many(frames))
 
 
 def assemble_people(
@@ -253,7 +401,7 @@ class PoseView:
 # ----------------------------------------------------------------------------- equipment
 
 
-class EquipmentGroup:
+class EquipmentGroup(_Predictor):
     """Ball / racket detection for many cameras on one model (it keeps no per-camera state)."""
 
     def __init__(
@@ -262,62 +410,53 @@ class EquipmentGroup:
         *,
         model: Any = None,
         lock: threading.Lock | None = None,
+        replicas: int = 1,
+        precision: str = "fp32",
     ):
         if cfg.use_sahi:
             raise GroupUnsupportedError("tiled (SAHI) inference runs per camera")
         self.cfg = cfg
         self._device = resolve_device(cfg.device)
         if model is None:
-            model, lock = shared_model(cfg.weights, self._device)
-        self.model, self._lock = model, lock or threading.Lock()
+            model, _ = shared_model(cfg.weights, self._device)  # the class names, before the pool
+            names = dict(model.names)
+            model = None
+        else:
+            first = model.first() if isinstance(model, ModelPool) else model
+            names = dict(first.names)
         self._labels: Collection[str] = set(cfg.labels)
-        names = dict(self.model.names)
         self._class_ids = [i for i, n in names.items() if n in self._labels]
         if not self._class_ids:
             raise ValueError(
                 f"none of {sorted(self._labels)} are class names of {cfg.weights}: "
                 f"{sorted(names.values())}"
             )
+        self._names = names
+        self._setup(
+            cfg.weights,
+            cfg.imgsz,
+            model,
+            lock,
+            replicas,
+            precision,
+            {"conf": cfg.conf_min, "classes": self._class_ids},
+        )
         self.failures: dict[str, int] = {}
-
-    def _predict(self, images: list[np.ndarray]) -> list[Any]:
-        with self._lock:
-            return list(
-                self.model.predict(
-                    images,
-                    imgsz=self.cfg.imgsz,
-                    conf=self.cfg.conf_min,
-                    classes=self._class_ids,
-                    batch=len(images),
-                    verbose=False,
-                    device=self._device,
-                )
-            )
 
     def detect(self, camera_id: str, frame: CameraFrame) -> list[EquipmentDetection2D]:
         (result,) = self._predict([frame.image])
         self.failures[camera_id] = 0
-        return parse_detect_results(result, self.model.names, self._labels, camera_id)
+        return parse_detect_results(result, self._names, self._labels, camera_id)
 
     def detect_many(
         self, frames: Mapping[str, CameraFrame]
     ) -> dict[str, list[EquipmentDetection2D]]:
+        """The balls, rackets ... of every camera of a frame set.  Holds no per-camera state: any number of
+        threads may call it at the same time, up to the number of :attr:`replicas`."""
         ids = list(frames)
         if not ids:
             return {}
-        images = [frames[c].image for c in ids]
-        try:
-            results: list[Any] = self._predict(images)
-        except Exception:
-            logger.warning(
-                "batched equipment inference failed; retrying camera by camera", exc_info=True
-            )
-            results = []
-            for img in images:
-                try:
-                    results.append(self._predict([img])[0])
-                except Exception:
-                    results.append(None)
+        results = self._predict_safely([frames[c].image for c in ids], "equipment")
         out: dict[str, list[EquipmentDetection2D]] = {}
         for cid, result in zip(ids, results, strict=True):
             if result is None:
@@ -325,7 +464,7 @@ class EquipmentGroup:
                 out[cid] = []
                 continue
             self.failures[cid] = 0
-            out[cid] = parse_detect_results(result, self.model.names, self._labels, cid)
+            out[cid] = parse_detect_results(result, self._names, self._labels, cid)
         return out
 
     def forget(self, camera_id: str) -> None:

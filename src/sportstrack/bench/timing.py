@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
@@ -11,9 +12,12 @@ from typing import Any
 
 
 class StageTimer:
+    """Mean time per stage; stages may run on several threads at once."""
+
     def __init__(self) -> None:
         self._total: dict[str, float] = defaultdict(float)
         self._n: Counter[str] = Counter()
+        self._lock = threading.Lock()
 
     @contextmanager
     def stage(self, name: str) -> Iterator[None]:
@@ -21,11 +25,14 @@ class StageTimer:
         try:
             yield
         finally:
-            self._total[name] += time.perf_counter() - t0
-            self._n[name] += 1
+            dt = time.perf_counter() - t0
+            with self._lock:
+                self._total[name] += dt
+                self._n[name] += 1
 
     def mean_ms(self) -> dict[str, float]:
-        return {k: 1000.0 * v / self._n[k] for k, v in self._total.items()}
+        with self._lock:
+            return {k: 1000.0 * v / self._n[k] for k, v in self._total.items()}
 
 
 @dataclass
