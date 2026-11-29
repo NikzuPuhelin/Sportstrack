@@ -4,16 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sportstrack"
-version = "0.8.0"
+version = "0.9.0"
 description = "Multi-camera 3D motion and equipment tracking (MVP skeleton)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "opencv-python-headless", "pyyaml"]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "build"]
 viz = ["rerun-sdk"]
-models = ["ultralytics", "sahi"]
+models = ["ultralytics", "sahi"]  # the detection stack: real footage and live tracking (PyTorch comes with it)
+all = ["ultralytics", "sahi", "rerun-sdk"]
+
+[project.urls]
+Homepage = "https://github.com/NikzuPuhelin/replaymaster"
+Issues = "https://github.com/NikzuPuhelin/replaymaster/issues"
+Changelog = "https://github.com/NikzuPuhelin/replaymaster/blob/main/CHANGELOG.md"
 
 [project.scripts]
 sportstrack = "sportstrack.cli:main"

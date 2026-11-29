@@ -1,0 +1,20 @@
+# the image needs pyproject.toml, README.md and src/ - nothing else
+.git
+.github
+.venv
+**/__pycache__
+*.egg-info
+build
+dist
+out
+tests
+docs
+configs
+packaging
+Makefile
+docker-compose*.yml
+*.pt
+*.mp4
+*.jsonl
+.pytest_cache
+.ruff_cache

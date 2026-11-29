@@ -20,7 +20,23 @@ Multi-camera video (30-60 FPS)
      export/  viz/          JSON + CSV, 2D reprojection overlays, Rerun 3D viewport
 ```
 
-## Quickstart
+## Install the backend (a machine that tracks)
+
+```bash
+sudo ./packaging/install.sh          # a service started at boot, its own Python environment, the models, a check
+./packaging/install.sh               # the same for you only, without root (started when you log in)
+docker compose up -d --build         # or a container: docker-compose.yml
+sportstrack doctor                   # is this machine ready, and how to fix what is not
+```
+
+One command installs the tracking engine, the detection models (downloaded and checked against checksums), a
+`sportstrack` command and a systemd service; `--listen 0.0.0.0` puts it on the network behind an access token,
+`--autostart` makes it track every connected camera and stream by itself, `--dry-run` shows what it would do.
+`/healthz` and `/readyz` tell a service manager, Docker or Kubernetes whether it is alive and whether it can do its
+job. Everything - options, settings, health checks, security, offline installs, troubleshooting - is in
+**[docs/backend.md](docs/backend.md)**.
+
+## Quickstart (development)
 
 ```bash
 pip install -e ".[dev]"            # core: numpy, scipy, opencv, pyyaml
@@ -504,7 +520,9 @@ cannot set a record, and *distance* is measured on a 0.2 s grid, so keypoint jit
 **Remote and mobile.** It is a responsive web app, so it also works from a phone or tablet. Over SSH:
 `ssh -L 8765:localhost:8765 user@the-computer`, then open `http://localhost:8765`. To serve your network
 directly use `--host 0.0.0.0`: the server then generates an access token and prints a link containing it
-(`--token` sets your own). By default it listens on `127.0.0.1` only.
+(`--token` sets your own). By default it listens on `127.0.0.1` only. To keep it running as a service - no browser,
+a token that survives restarts, health endpoints for a service manager - install the backend
+([docs/backend.md](docs/backend.md): `sportstrack serve`).
 
 **Safety.** The server uses only the standard library. Every request must name this machine in its `Host` header
 (blocks DNS-rebinding), state-changing requests must be same-origin JSON (blocks other web pages in your browser
@@ -553,6 +571,10 @@ src/sportstrack/
   gui/          app (secure local server), manager (runs sessions), library (replay data), prefs (personal settings,
                 saved sources),
                 launch (CLI + launcher), static/ (the Nordic front end: no framework, bundled Inter font)
+  backend/      paths (standard folders, REPLAYMASTER_* settings), weights (verified model downloads), doctor (readiness
+                checks), serve (headless server, access token, autostart), service (systemd), cli (serve, doctor, health,
+                models, service, token)
+packaging/      install.sh (installer + uninstaller), uninstall.sh;  Dockerfile, docker-compose.yml, Makefile (top level)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
 ```

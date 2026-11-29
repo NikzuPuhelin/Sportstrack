@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.9.0
+
+The backend is deployable: one command installs it as a service, a container runs it, and it says for itself whether
+it is ready. Full guide: `docs/backend.md`.
+
+- **Installer** (`packaging/install.sh`; `--uninstall` removes). A Python environment of its own, ReplayMaster with
+  the detection stack (CPU-only PyTorch unless an NVIDIA GPU is found), the `sportstrack` command, a systemd service
+  with its settings file, the model files, a readiness check - then it starts the service and waits until it answers.
+  System (root, `/opt/replaymaster`, a service user in the `video` group) or user (no root) installs; `--listen`,
+  `--port`, `--sessions`, `--autostart`, `--cpu` / `--gpu`, `--without-models`, `--weights-from` (offline),
+  `--source` / `--ref`, `--no-service`, `--dry-run`. Running it again updates and keeps the settings. It repairs the
+  double OpenCV install that Ultralytics causes (`opencv-python` next to `-headless`: the files overwrite each other
+  and the full build needs `libGL`, which servers lack).
+- **`sportstrack serve`**: the GUI's server as a service. Settings from `REPLAYMASTER_*` variables (host, port, token,
+  token file, allowed hosts, sessions / config / data / models / cache folders, log level, autostart, ...), flags win;
+  log lines on stdout; a readiness check at start (`--strict-start` refuses to start when one fails); a clean stop on
+  `SIGTERM`/`SIGINT` that finishes a running session (tracking files get their end records). Beyond this machine it
+  requires an access token that is made once and kept in a file (mode 600), so links survive restarts; the token is
+  never logged (`sportstrack token --url` shows the link). `Authorization: Bearer <token>` works next to the browser
+  cookie. Exit codes 0 / 2 (cannot start) / 3 (not ready with `--strict-start`).
+- **Tracking that starts by itself** (`REPLAYMASTER_AUTOSTART=1`, `--autostart`): whenever nothing is running and a
+  camera or stream is connected, a session starts on them (follow mode, annotated video recorded unless
+  `REPLAYMASTER_AUTOSTART_RECORD=0`). A session stopped by hand stays stopped; failures are retried with a growing
+  pause. `SessionManager` counts `starts` and `stop_requests` for this.
+- **Health endpoints**: `/healthz` (alive) and `/readyz` (ready: packages, models, model files, storage, settings;
+  `200` / `503`, cached 5 s) need no token and no `Host` name and reveal only check names and states; `/api/backend`
+  (behind the token) has the version, uptime, session state and the full report. `sportstrack health [--ready]
+  [--wait N]` asks a running backend (installers, Docker, CI).
+- **`sportstrack doctor`**: 14 readiness checks (Python, platform, packages, OpenCV, models, model files, hardware,
+  cameras, ffmpeg, storage, settings, security, port, network) with a fix for every problem; `--json`, `--strict`,
+  `--online`, `--quick`, `--check`, `--env-file` (a service's settings). It recognises the OpenCV double install and a
+  missing `libGL`.
+- **Verified model downloads** (`sportstrack models list | fetch | verify | path`, `backend/weights.py`): the five
+  model files have pinned sizes and SHA-256 checksums; a download is written under a temporary name and moved into
+  place only when it matches; a damaged file is repaired by fetching again; `--from FOLDER` and
+  `REPLAYMASTER_MODELS_URL` (a mirror) for offline installs. The pose and object detectors, `track-video` and `live`
+  look in the models folder and fetch what is missing.
+- **systemd service** (`sportstrack service install | uninstall | status | print`): `--system` (its own user, `/var/lib`,
+  started at boot) or `--user`; hardened (read-only system, no new privileges, only the camera devices), waits 45 s on
+  stop, restarts on failure; the generated units pass `systemd-analyze verify`.
+- **Docker**: `Dockerfile` (unprivileged user, `/data` volume, model files baked in, health check) and
+  `docker-compose.yml` (loopback by default, camera devices, `stop_grace_period`, GPU block); `Makefile`; GitHub
+  Actions workflow (lint, tests, wheel, installer, image); `python -m sportstrack`; the `all` extra; `sportstrack -V`.
+- Doctor, installer and compose checks are tested statically; **not exercised in this release's verification**: building
+  the image, systemd starting the service, the CPU PyTorch index (blocked in the test environment) and macOS - see
+  *Verification status* in `docs/backend.md`.
+
 ## 0.8.0
 
 Tracking that is several times faster, every frame of a video file, and a tracking file for every source.

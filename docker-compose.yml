@@ -1,0 +1,58 @@
+# ReplayMaster backend with Docker Compose.
+#
+#   docker compose up -d --build        build the image (CPU PyTorch, model files included) and start it
+#   docker compose ps                   "healthy" = the models and folders are in place (/readyz)
+#   docker compose logs -f
+#   docker compose exec replaymaster sportstrack token --url --link-host localhost     the link that signs a browser in
+#   docker compose down                 stop (a running session is finished first; the data volume stays)
+#
+# Settings go in a `.env` file next to this one (or the environment):
+#   REPLAYMASTER_BIND=0.0.0.0     reachable from the network (default: this machine only, 127.0.0.1)
+#   REPLAYMASTER_PORT=8765
+#   REPLAYMASTER_TOKEN=...        a fixed access token (default: made once, kept in the data volume)
+#   REPLAYMASTER_AUTOSTART=1      track every camera and stream that is connected, by itself
+#   VIDEO_GID=44                  the group id of /dev/video* on the host:  stat -c %g /dev/video0
+#   TORCH_INDEX=                  "" = the default (CUDA) PyTorch build instead of the small CPU one
+# Every REPLAYMASTER_* setting is described in docs/backend.md.
+
+name: replaymaster
+
+services:
+  replaymaster:
+    build:
+      context: .
+      args:
+        TORCH_INDEX: ${TORCH_INDEX-https://download.pytorch.org/whl/cpu}
+    image: replaymaster:latest
+    init: true
+    restart: unless-stopped
+    # a running session is finished properly (its tracking files get their end records) before the stop
+    stop_grace_period: 45s
+    ports:
+      - "${REPLAYMASTER_BIND:-127.0.0.1}:${REPLAYMASTER_PORT:-8765}:8765"
+    environment:
+      REPLAYMASTER_TOKEN: ${REPLAYMASTER_TOKEN:-}
+      REPLAYMASTER_AUTOSTART: ${REPLAYMASTER_AUTOSTART:-0}
+      REPLAYMASTER_LOG_LEVEL: ${REPLAYMASTER_LOG_LEVEL:-info}
+      REPLAYMASTER_ALLOW_HOSTS: ${REPLAYMASTER_ALLOW_HOSTS:-}
+    volumes:
+      # sessions (tracking files, recordings), settings and the access token.  A folder instead of a named volume
+      # (./data:/data) must belong to uid 10001:  sudo chown -R 10001:10001 ./data
+      - replaymaster-data:/data
+    # USB cameras: the device files, and the group that may open them.  List the ones you have:
+    group_add:
+      - "${VIDEO_GID:-44}"
+    # devices:
+    #   - /dev/video0:/dev/video0
+    #   - /dev/video2:/dev/video2
+    # a GPU (needs the CUDA build: TORCH_INDEX= in .env, and the NVIDIA container toolkit on the host):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  replaymaster-data:
