@@ -21,7 +21,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check src tests
       - run: ruff format --check src tests
-      - run: pytest --trace off -q
+      - run: pytest -q
 
   gui-e2e:
     runs-on: ubuntu-latest
