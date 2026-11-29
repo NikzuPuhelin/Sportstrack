@@ -544,6 +544,31 @@ video file and an HTTP stream through real YOLOv8 weights (the Live page, the So
 **Not verified here:** Firefox and Safari, real cameras, RTSP, `--app` mode on a real desktop and the generated
 launcher in an actual application menu.
 
+## AI replays: tracking data for video-generating models
+
+A video model can draw a replay, but it does not know what happened in your play. The tracking does - so
+`sportstrack aivideo` turns it into what those models take as input and runs any generator you have over it:
+
+```bash
+sportstrack aivideo models                                   # model families: clip length, frame rate, size, controls
+sportstrack aivideo demo --out out/ai_demo --model wan-vace  # a pack from the simulated play (no footage, no GPU)
+sportstrack aivideo scan out/play/tracking.jsonl             # which stretches are tracked well enough?
+sportstrack aivideo pack out/play/tracking.jsonl --out out/pack --model wan-vace --video play.mp4 --view follow
+sportstrack aivideo run out/pack --cmd 'python generate.py --control {pose} --prompt-file {prompt_file} --out {out}'
+sportstrack aivideo verify out/pack/clips/clip_000 out/pack/generated/gen_000.mp4   # did it follow the data?
+```
+
+A pack has, per clip, skeleton videos in the OpenPose palette, depth, boxes, a plain previs for video-to-video, trails,
+point tracks, a prompt written from the measured facts, first frames and references - at the length, frame rate and
+size of the model family (Wan VACE, CogVideoX-Fun, LTX-Video, HunyuanVideo, AnimateDiff, hosted restyle tools) - and
+`--dataset` arranges the real clips and their controls as a training set. `run` chains the clips and stitches a
+replay labelled *AI-generated*; `preview` makes the same replay straight from the tracking, with no AI, through a
+follow crop or (from 3D tracking) a virtual orbit camera. **Not verified: running any video-generation model** (there
+was no GPU where this was built, and the model hubs and hosted services were unreachable), so the recipes and model
+defaults are starting points. Everything - the
+pipeline, which model takes which control, training sets, limits, rights and labelling - is in
+**[docs/ai-replay.md](docs/ai-replay.md)**.
+
 ## Layout
 
 ```
@@ -574,6 +599,10 @@ src/sportstrack/
   backend/      paths (standard folders, REPLAYMASTER_* settings), weights (verified model downloads), doctor (readiness
                 checks), serve (headless server, access token, autostart), service (systemd), cli (serve, doctor, health,
                 models, service, token)
+  aivideo/      scene (load, clean, score 2D / 3D tracking), views (source, follow crop, virtual 3D cameras), render (pose, depth,
+                boxes, proxy, trail, top-down control videos), profiles (clip geometry per model family), captions, appearance
+                (jersey colours), pack (clips, manifest, datasets), runner (a generator per clip, stitching), verify (did the
+                video follow the data?), preview, cli
 packaging/      install.sh (installer + uninstaller), uninstall.sh;  Dockerfile, docker-compose.yml, Makefile (top level)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
@@ -623,6 +652,9 @@ supported - see above; the browser stream is a local viewer with no authenticati
   hold their IDs, the stock ball detector does not find the football) and nothing about accuracy in general.
   Synthetic noise is Gaussian; real YOLO errors are not. The multi-target numbers above come from a simulated
   NFL-style play with exact ground truth, not from a real game.
+* **AI video** (`sportstrack aivideo`): the control videos, packs, runner and verifier are tested and were run on a real
+  clip and on the simulated play; **no video-generation model was run**, so how well any model follows a pack is
+  untested (`docs/ai-replay.md`).
 * **Throughput** in the demo excludes neural-net inference. Real FPS will be dominated by two YOLO
   passes per camera per frame.
 

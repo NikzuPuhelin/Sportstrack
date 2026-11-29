@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.10.0
+
+Tracking data that video-generating AI models can use, and replays made from it. Full guide: `docs/ai-replay.md`.
+
+- **`sportstrack aivideo`** (`models | scan | pack | preview | demo | run | verify`; package `sportstrack.aivideo`).
+  A tracking log - 2D pixel tracks of a broadcast clip or 3D tracks of a calibrated rig - becomes the inputs that
+  video models take, cut to the clip length, frame rate and picture size each family wants.
+- **Control videos** (`pack`): skeletons in the OpenPose palette (what ControlNet-OpenPose, AnimateDiff, VACE pose and
+  human-image-animation models expect), synthetic depth (3D), layout boxes, a plain *previs* for video-to-video restyle,
+  ball and player trails, the top-down tactics map (3D); plus `trajectories.json` point tracks, `skeletons.json` (the
+  tracking in the clip's own pixels), a prompt written from the measured facts (shot size, how many players, jersey
+  colours sampled from the footage, how they move, whether the ball is in view; never names), first frames, per-player
+  reference crops and the real source clip. Profiles: Wan 2.1 VACE, CogVideoX-Fun control, LTX-Video, HunyuanVideo,
+  AnimateDiff + ControlNet, hosted video-to-video tools, generic - their numbers are from public descriptions
+  (check the model card; `--frames`, `--fps`, `--size` override).
+- **Views**: the source picture, a smoothed **follow** crop that keeps the few players that matter large, and - from 3D
+  tracking - virtual **orbit** / **chase** cameras and any calibrated camera; `--speed` for slow motion.
+- **Cleaning before drawing**: confidence gating, short-gap interpolation, zero-phase smoothing, conservative 2D
+  track stitching, ball-run cleaning (broadcast ball detections jump between gloves and helmets), jersey-colour teams;
+  a suitability score per clip, `scan` and `--auto N` to pick the best-tracked stretches; `--no-ball`, `--no-clean`.
+- **Training sets**: `--dataset folder | jsonl | csv` arranges (real clip, caption, control videos) frame-aligned
+  samples for fitting a control adapter or a fine-tune. Footage rights are yours to check.
+- **`run`**: calls any command once per clip (placeholders for every file and number; split into arguments, never run
+  through a shell), chains each clip from the last frame of the one before, resumes, and cross-fades the stitched
+  `replay_ai.mp4`, which is labelled *AI-generated replay* by default. `preview` is the same replay straight from the
+  tracking with no AI.
+- **`verify`**: runs a pose detector on a generated video and scores how closely it follows the tracking (recall,
+  precision, joints within 10 / 20 % of the body height) - to pick the best of several seeds.
+- Every pack says it is synthetic (`manifest.json`, the video metadata, the label). The README and RECIPE of a pack
+  say how to use it with each model family.
+- **Verified**: unit and end-to-end tests; a real 10-second broadcast clip (pose control lines up with the real
+  players; the verifier scores the footage 0.76 against its own tracking, a mirrored or shifted copy about 0.28, an
+  empty picture 0); the simulated 3D play through orbit, chase and calibrated cameras. **Not verified: running any
+  video-generation model** (no GPU, model hubs and hosted services unreachable here), training on a dataset, and the
+  verifier on generated video - see *What was verified* in `docs/ai-replay.md`.
+
 ## 0.9.0
 
 The backend is deployable: one command installs it as a service, a container runs it, and it says for itself whether
