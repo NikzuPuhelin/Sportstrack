@@ -34,3 +34,60 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
       - run: pytest tests/test_gui_e2e.py -q -s
+
+  package:
+    name: wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build && python -m build
+      - name: Install the wheel into a clean environment and ask the doctor
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/clean/bin/sportstrack" --version
+          "$RUNNER_TEMP/clean/bin/python" -m sportstrack doctor --no-require-models --check packages --check settings
+          "$RUNNER_TEMP/clean/bin/sportstrack" models list
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --severity=warning packaging/install.sh packaging/uninstall.sh
+      - name: Install (user, no detection stack, no service)
+        run: |
+          ./packaging/install.sh --user --prefix "$RUNNER_TEMP/rm" --without-models --no-service
+          "$RUNNER_TEMP/rm/bin/sportstrack" --version
+      - name: The installed backend starts, answers and stops cleanly
+        run: |
+          "$RUNNER_TEMP/rm/bin/sportstrack" serve --port 18765 --no-require-models &
+          pid=$!
+          "$RUNNER_TEMP/rm/bin/sportstrack" health --port 18765 --wait 60 --ready
+          kill -TERM "$pid"
+          wait "$pid"
+      - name: Uninstall
+        run: |
+          ./packaging/install.sh --uninstall --user --prefix "$RUNNER_TEMP/rm"
+          test ! -e "$RUNNER_TEMP/rm"
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - name: Build (without the detection stack, so it is quick)
+        run: docker build -t replaymaster:ci --build-arg EXTRAS= --build-arg REQUIRE_MODELS=0 .
+      - name: It runs, is healthy and stops cleanly
+        run: |
+          docker run -d --name rm -p 8765:8765 replaymaster:ci
+          docker exec rm sportstrack health --wait 60 --ready
+          curl -fsS http://127.0.0.1:8765/healthz
+          docker stop -t 45 rm
+          test "$(docker inspect -f '{{.State.ExitCode}}' rm)" = 0
