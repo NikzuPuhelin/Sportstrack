@@ -156,7 +156,12 @@ def test_a_pack_given_by_a_relative_path_works_too(tmp_path, pack, monkeypatch):
     monkeypatch.chdir(
         tmp_path
     )  # the generator runs inside the pack: the paths it is given must still be right
-    summary = run_pack("pack", "cp {pose} {out}", out="mine.mp4", badge=None)
+    summary = run_pack(
+        "pack",
+        gen_cmd(tmp_path).replace("--first-frame {first_frame} ", ""),
+        out="mine.mp4",
+        badge=None,
+    )
     assert n_frames(tmp_path / "mine.mp4") == summary["frames"] > 0
     assert all(n_frames(pack / "generated" / f"gen_{i:03d}.mp4") == 9 for i in range(3))
     assert summary["output"] == str(tmp_path / "mine.mp4")

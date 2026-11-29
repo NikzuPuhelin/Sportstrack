@@ -42,7 +42,7 @@ tracking - a virtual camera circling the play, bodies in jersey colours - with n
 `run` without any model, let a copy command stand in for the generator:
 
 ```bash
-sportstrack aivideo run out/ai_demo --cmd 'cp {pose} {out}'    # every "generated" clip is its own pose video
+sportstrack aivideo run out/ai_demo --cmd 'cp {pose} {out}'    # every "generated" clip is its own pose video (Linux, macOS)
 ```
 
 ## With your own footage
