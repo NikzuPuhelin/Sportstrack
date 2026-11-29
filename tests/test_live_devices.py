@@ -100,6 +100,25 @@ def test_empty_spec_is_rejected():
         parse_source("  ")
 
 
+def test_camera_ids_never_contain_credentials():
+    ids = assign_camera_ids(
+        [
+            "rtsp://admin:hunter2@192.168.1.9:554",  # no path: named by its host
+            "rtsp://admin:hunter2@192.168.1.10/cam?user=admin&password=hunter2&channel=1",
+            "rtsp://admin:hunter2@192.168.1.11:554/Streaming/Channels/101",
+        ]
+    )
+    assert list(ids) == ["192_168_1_9", "cam", "101"]
+    assert "hunter2" not in "".join(ids)
+
+
+def test_a_source_spec_never_shows_its_secrets():
+    spec = parse_source("rtsp://admin:hunter2@10.0.0.5/s?token=abc&channel=2")
+    assert spec.target.endswith("channel=2") and "hunter2" in spec.target  # what is opened is exact
+    for shown in (spec.label, repr(spec), str(spec)):
+        assert "hunter2" not in shown and "abc" not in shown and "channel=2" in shown
+
+
 def test_camera_ids_are_unique_and_readable():
     ids = assign_camera_ids(
         ["0", "/dev/video2", "rtsp://h/live", "a/game.mp4", "b/game.mp4", "x y.mp4"]

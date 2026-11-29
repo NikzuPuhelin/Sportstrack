@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .devices import SourceSpec, list_capture_devices, parse_source
+from .devices import SourceSpec, list_capture_devices, mask_target, parse_source
 
 logger = logging.getLogger(__name__)
 
@@ -95,17 +95,6 @@ class SourceInfo:
 # ----------------------------------------------------------------------------- targets
 
 
-def mask_target(target: str) -> str:
-    """``rtsp://user:secret@host/x`` -> ``rtsp://***@host/x`` (anything else unchanged)."""
-    if "://" not in target:
-        return target
-    parts = urlsplit(target)
-    if "@" not in parts.netloc:
-        return target
-    host = parts.netloc.rsplit("@", 1)[1]
-    return parts._replace(netloc=f"***@{host}").geturl()
-
-
 def slugify(text: str, fallback: str = "source", limit: int = 40) -> str:
     """Filesystem- and URL-safe id: lowercase letters, digits, ``_`` and ``-``."""
     s = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
@@ -142,7 +131,9 @@ def classify_target(raw: str) -> tuple[str, str]:
         return STREAM, parts._replace(scheme=scheme).geturl()
     path = Path(s).expanduser()
     if not path.is_file():
-        raise SourceError(f"{s!r} is not a stream address and no such video file exists")
+        raise SourceError(
+            f"{mask_target(s)!r} is not a stream address and no such video file exists"
+        )
     return FILE, str(path.resolve())
 
 

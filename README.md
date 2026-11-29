@@ -278,6 +278,9 @@ many you use at once, and only sources that are connected *right now* are listed
   after `live.retire_after_s` (30 s). `--no-follow` keeps the sources the session started with. Whether a source is
   connected is checked cheaply (the file exists, a TCP connection is accepted), never by opening a stream that
   somebody else may be watching.
+* **A network stream is live when it joins.** Opening a stream makes FFmpeg read ahead by about a second and hand
+  that over in one burst; those stale frames are dropped, so the picture, the recorded timestamps and the measured
+  frame rate describe what is happening now.
 * **Cost grows slowly with the count.** The detection models are loaded once per weights file and shared by every
   camera - each camera still has its own tracker, so IDs never mix between cameras - and the cameras of one frame
   set go through the model in a single batched pass. Every source is read on its own thread and tracked as soon as
@@ -375,14 +378,15 @@ concurrently, which usually matters with 3-4 cameras.
 **Verification status.** Tested with virtual cameras and with video files standing in for cameras
 (they run through the *same* capture threads, synchronisation, overlay, recording and logging
 code), including recording, the browser stream, restarts of dead cameras, crashes mid-log and
-round-tripping the log. **Run end to end with real inputs and real YOLOv8 weights (CPU):** a video file and an
-HTTP MJPEG stream that came up while the file was being tracked, started, recorded (annotated + raw),
-tracked and replayed through the GUI - the stream's tile appeared when it connected and disappeared when it went
-away, and the recording continued in new files at each change. With the default models a 4-core CPU tracks about
-1.3 frames per second for two sources: tracking rate, not capture, is the limit there, and batching helps on a GPU,
-not on a CPU. **Not verified here:** real V4L2 hardware (no camera was available), `rtsp://` streams (they go
-through the same OpenCV/FFmpeg code as the HTTP stream, with TCP transport and open/read time-outs, but no RTSP
-server was available), and the desktop window on a real display. Expect small fixes on first contact with your
+round-tripping the log. **Run end to end with real inputs and real YOLOv8 weights (CPU):** a video file, an HTTP MJPEG stream and an
+`rtsp://` stream (H.264 over TCP, served by a small RTSP relay of FFmpeg's packets; its address carried a
+password) that came up while the file was being tracked - started, recorded (annotated + raw), tracked and replayed
+through the GUI. A stream's tile appeared when it connected, disappeared when it went away and came back when it
+did, the recording continued in new files at each change, and the password appeared nowhere but the file of saved
+sources. With the default models a 4-core CPU tracks about 1.3 frames per second for two sources: tracking rate, not
+capture, is the limit there, and batching helps on a GPU, not on a CPU. **Not verified here:** real V4L2 hardware (no
+camera was available), a physical IP camera (the RTSP test server asked for no authentication, did not offer UDP and
+is nobody's firmware), and the desktop window on a real display. Expect small fixes on first contact with your
 particular cameras.
 
 ## Graphical interface
@@ -421,7 +425,7 @@ are marked and can be reset one by one.
 <p align="center">
   <img src="docs/images/gui-start.png" alt="Start tracking dialog" width="32%">
   <img src="docs/images/gui-sessions.png" alt="Sessions page" width="32%">
-  <img src="docs/images/gui-cameras.png" alt="Sources page" width="32%">
+  <img src="docs/images/gui-sources.png" alt="Sources page" width="32%">
 </p>
 
 **Sources.** There is no limit on how many sources a session can use, and the GUI only ever shows the ones that are
@@ -430,8 +434,9 @@ picture and the camera bar list exactly those, and a stream that goes away or a 
 disappears from all of them by itself and comes back when it does. A session that is running takes in a source that
 connects later (*Connected, not in this session* offers it with one click - or it joins automatically when the session
 started in follow mode) and lets one go with one click. Streams and files you add are saved on this computer
-(`~/.config/replaymaster/gui.json`, readable by you only) and kept out of every page, log and message: a password in a
-stream address is masked everywhere, and the saved addresses are never sent to the browser. Settings has a switch to
+(`~/.config/replaymaster/gui.json`, readable by you only) and kept out of every page, log and message: a password or token in a
+stream address (`user:password@host`, `?password=...`, `?token=...`) is masked everywhere, and the saved
+addresses are never sent to the browser. Settings has a switch to
 list saved sources that are *not* connected, so they can be managed or removed.
 
 **How Replay works.** A recorded take is located on the session timeline by a marker in `tracking.jsonl`, so the

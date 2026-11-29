@@ -18,6 +18,7 @@ import re
 import struct
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
+from urllib.parse import urlsplit
 
 # <linux/videodev2.h>
 VIDIOC_QUERYCAP = 0x80685600  # _IOR('V', 0, struct v4l2_capability); 104-byte struct
@@ -144,6 +145,32 @@ def list_capture_devices(
 # ---------------------------------------------------------------------------- source specs
 
 
+# A query parameter whose name says it holds a secret (``?password=...``, ``&token=...``).
+_SECRET_PARAM = re.compile(r"pass|pwd|token|secret|key|auth|sig|cred|session|sid", re.IGNORECASE)
+
+
+def mask_target(target: str) -> str:
+    """The address with its secrets hidden: ``rtsp://user:secret@host/x?token=t`` ->
+    ``rtsp://***@host/x?token=***`` (a file or a camera node is returned unchanged).
+
+    Everything that is shown, logged or saved next to a result goes through this."""
+    if "://" not in target:
+        return target
+    parts = urlsplit(target)
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = "***@" + netloc.rsplit("@", 1)[1]
+    query = parts.query
+    if query:
+        query = "&".join(
+            f"{item.split('=', 1)[0]}=***"
+            if "=" in item and _SECRET_PARAM.search(item.split("=", 1)[0])
+            else item
+            for item in query.split("&")
+        )
+    return parts._replace(netloc=netloc, query=query).geturl()
+
+
 @dataclass(frozen=True)
 class SourceSpec:
     """How to open one camera: a V4L2 node, or any file / URL OpenCV's FFmpeg backend can read."""
@@ -153,7 +180,11 @@ class SourceSpec:
 
     @property
     def label(self) -> str:
-        return str(self.target)
+        """For messages and logs: the address without its secrets."""
+        return mask_target(str(self.target))
+
+    def __repr__(self) -> str:  # a spec in a log line or a traceback must not show a password
+        return f"SourceSpec(target={self.label!r}, v4l2={self.v4l2!r})"
 
 
 def parse_source(spec: str | int) -> SourceSpec:
@@ -182,7 +213,17 @@ def default_camera_id(spec: str | int, position: int) -> str:
     src = parse_source(spec)
     if src.v4l2:
         return os.path.basename(str(src.target))  # "video0"
-    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(os.path.basename(str(src.target)))[0])
+    target = str(src.target)
+    if (
+        "://" in target
+    ):  # a stream: name it by the last part of its path, else by its host - never by
+        parts = urlsplit(target)  # its user name, password or query, which may hold secrets
+        leaf = os.path.splitext(os.path.basename(parts.path.rstrip("/")))[0] or (
+            parts.hostname or ""
+        )
+    else:
+        leaf = os.path.splitext(os.path.basename(target))[0]
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", leaf)
     return stem.strip("_") or f"cam{position + 1}"
 
 

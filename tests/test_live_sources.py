@@ -104,6 +104,20 @@ def test_credentials_are_never_shown():
     assert "p@" not in str(info.to_dict()) and info.target == "rtsp://u:p@h/x"
 
 
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("rtsp://h/x?user=a&password=b&channel=1", "rtsp://h/x?user=a&password=***&channel=1"),
+        ("http://h/s?Token=abc#f", "http://h/s?Token=***#f"),
+        ("rtsp://u:p@h:8554/x?apikey=k1&subtype=0", "rtsp://***@h:8554/x?apikey=***&subtype=0"),
+        ("rtsp://h/x?channel=1&subtype=0", "rtsp://h/x?channel=1&subtype=0"),  # nothing to hide
+    ],
+)
+def test_secrets_in_the_query_string_are_hidden_too(raw, shown):
+    assert mask_target(raw) == shown
+    assert mask_target(mask_target(raw)) == shown  # masking twice changes nothing
+
+
 def test_slugs_are_safe_for_filenames():
     assert slugify("Front door / North!") == "front_door_north"
     assert slugify("日本語") == "source"

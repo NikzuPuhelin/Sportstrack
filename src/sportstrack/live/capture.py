@@ -71,6 +71,18 @@ class CaptureOpenError(RuntimeError):
     pass
 
 
+# Opening a network stream makes FFmpeg read ahead to learn about it, and the first reads hand that
+# backlog over in one burst (about a second of video in a few milliseconds).  Those frames are old,
+# and stamped on arrival they would all get "now", which also ruins the measured frame rate - so
+# for a moment after opening, frames served from the buffer are dropped: a read that returns in well
+# under a frame period did not have to wait for the network.
+BACKLOG_WINDOW_S = 2.0
+BACKLOG_FRACTION = 0.6  # of the frame period (when the stream says its rate) ...
+BACKLOG_READ_S = 0.008  # ... else this many seconds
+# Reads in a row that had to wait before the stream counts as live (one slow read can be a busy CPU).
+BACKLOG_LIVE_READS = 3
+
+
 class CvGrabber:
     """OpenCV capture for a V4L2 device, a video file or a network stream."""
 
@@ -81,6 +93,9 @@ class CvGrabber:
         self.size = (0, 0)
         self._cap: cv2.VideoCapture | None = None
         self._next_due = 0.0
+        self._drain_until = 0.0
+        self._served_fast_s = BACKLOG_READ_S
+        self._waited = 0
 
     def open(self) -> None:
         s = self.settings
@@ -107,6 +122,12 @@ class CvGrabber:
         )
         self._cap = cap
         self._next_due = time.monotonic()
+        is_stream = isinstance(self.spec.target, str) and "://" in self.spec.target
+        self._drain_until = time.monotonic() + BACKLOG_WINDOW_S if is_stream else 0.0
+        self._served_fast_s = (
+            BACKLOG_FRACTION / self.fps if 5.0 <= self.fps <= 120.0 else BACKLOG_READ_S
+        )
+        self._waited = 0
 
     def _open(self, backend: int) -> cv2.VideoCapture:
         target = self.spec.target
@@ -138,7 +159,20 @@ class CvGrabber:
             if delay > 0:
                 time.sleep(delay)
             self._next_due = max(self._next_due, time.monotonic() - 0.1) + 1.0 / self.fps
-        ok, frame = cap.read()
+        while True:
+            started = time.monotonic()
+            ok, frame = cap.read()
+            if self._drain_until and ok:
+                now = time.monotonic()
+                if now < self._drain_until:
+                    if now - started < self._served_fast_s:
+                        self._waited = 0
+                        continue  # from the buffer FFmpeg filled while opening the stream: old, dropped
+                    self._waited += 1
+                    if self._waited < BACKLOG_LIVE_READS:
+                        continue  # it waited for the network - or the CPU was busy: not sure yet
+                self._drain_until = 0.0  # frames arrive in real time: the backlog is gone
+            break
         if not ok and self.settings.loop_files and not self.spec.v4l2:
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
             ok, frame = cap.read()

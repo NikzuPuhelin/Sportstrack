@@ -9,8 +9,8 @@ and shows only the ones that are connected.
   (`rtsp`, `rtsps`, `rtmp`, `http`, `https`) and video files. A source is *connected* when the file exists or the
   host accepts a TCP connection - cheap checks, never a full RTSP session on a stream somebody else may be
   watching - polled slowly while a source is up and quickly while it is not. Only connected sources are listed.
-  Targets that could read something else (`file://`, FFmpeg pseudo-inputs, `udp`) are refused, and a password in a
-  stream address is masked in every message, log and API answer. `sportstrack sources [--all] [--json]`.
+  Targets that could read something else (`file://`, FFmpeg pseudo-inputs, `udp`) are refused, and a password or token in
+  a stream address is masked in every message, log and API answer. `sportstrack sources [--all] [--json]`.
 - **Any number of sources in a 2D session, joining and leaving while it runs.** `LiveCapture` adds and removes
   cameras at any time; every camera is scheduled on its own (the newest picture not yet tracked, no skew
   between cameras), so a slow stream does not hold the others back. `LiveSession.add_source` / `remove_source` /
@@ -44,14 +44,21 @@ and shows only the ones that are connected.
   recording was switched off and on) used to show "No picture" after the first file. The server now picks the overlay
   file that covers the moment, one frame past a file's end counts as its last frame, and the page chooses the file
   by time. A session without events no longer shows an empty "Events" card.
-- **Real inputs, end to end.** A video file and an HTTP MJPEG stream that came up while the file was tracked were
+- **Real inputs, end to end.** A video file, an HTTP MJPEG stream and an `rtsp://` stream (H.264 over TCP, served by a
+  small RTSP relay of FFmpeg's packets, with a password in its address) that came up while the file was tracked were
   started, recorded (annotated + raw), tracked with real YOLOv8 weights and replayed through the GUI backend and in
-  Chromium: the stream's tile appeared when it connected and went when it did, the recording continued in three
-  files that Replay plays as one, and the log, raw files and summary agree frame for frame. About 1.3 tracked frames
-  per second on a 4-core CPU for two sources. Not verified here: RTSP (same OpenCV/FFmpeg path as HTTP, TCP
-  transport, open/read time-outs set) and real V4L2 hardware.
+  Chromium: a stream's tile appeared when it connected, went when it did and came back, the recording continued in
+  new files at each change that Replay plays as one, and the log, raw files and summary agree frame for frame. About
+  1.3 tracked frames per second on a 4-core CPU for two sources. Not verified here: a physical IP camera and real
+  V4L2 hardware.
+- **What the RTSP run found, fixed.** The capture log printed a stream's password in its "open failed" lines. Every
+  label, `repr`, message and log line now shows `rtsp://***@host/...`; `mask_target` also hides `?password=`,
+  `?token=`, `?key=` ... values; a stream given with `--devices` is named by its path or host - no longer by
+  whatever stood in its address, which could be a user name, password or token. And FFmpeg hands over a second of
+  read-ahead in one burst when a network stream opens: those stale frames all got the time they were read at and made
+  the measured frame rate absurd (190 fps for a 30 fps camera), so they are dropped now.
 - New `live` settings: `startup_grace_s`, `open_timeout_s`, `source_poll_s`, `retire_after_s`, `mosaic_max_width`,
-  `raw_buffer_mb`. Tests: 129 new ones (620 in all) - registry, dynamic sessions, shared detection (including equivalence
+  `raw_buffer_mb`. Tests: 139 new ones (630 in all) - registry, dynamic sessions, shared detection (including equivalence
   on stand-ins for the Ultralytics predictor), the sources API, the CLI, recorder roll-over, multi-file Replay - and the
   Chromium test grew to 16 steps (plugging cameras in and out, taking a source into a running session, Replay across
   files).

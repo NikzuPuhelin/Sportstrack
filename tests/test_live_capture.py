@@ -178,6 +178,93 @@ def test_cv_grabber_missing_source(tmp_path):
         CvGrabber(SourceSpec(str(tmp_path / "nope.mp4"), False)).open()
 
 
+def test_an_unreachable_stream_never_leaks_its_password(caplog):
+    spec = SourceSpec(
+        "rtsp://admin:hunter2@127.0.0.1:9/live?token=s3cr3t", False
+    )  # nothing listens
+    with pytest.raises(CaptureOpenError) as err:
+        CvGrabber(spec, CaptureSettings(open_timeout_s=2.0)).open()
+    assert "hunter2" not in str(err.value) and "s3cr3t" not in str(err.value)
+    assert "127.0.0.1:9/live" in str(err.value)
+    # ... nor does the capture thread that keeps trying say it in the log
+    stream = CameraStream("gate", spec, CaptureSettings(open_timeout_s=2.0))
+    with caplog.at_level("DEBUG"):
+        stream.start()
+        assert _wait(lambda: stream.last_error is not None, 10.0)
+        stream.stop()
+    assert "hunter2" not in caplog.text and "s3cr3t" not in caplog.text
+    assert "hunter2" not in repr(stream.last_error) and "hunter2" not in repr(spec)
+
+
+class _BufferedStream:
+    """A ``cv2.VideoCapture`` that behaves like FFmpeg right after opening a network stream: the
+    frames it read ahead while probing come back at once, then one every 30 ms."""
+
+    def __init__(self, *args, backlog=20, period=0.03):
+        self.n, self.backlog, self.period = 0, backlog, period
+
+    def isOpened(self):
+        return True
+
+    def get(self, prop):
+        return 30.0 if prop == 5 else 64.0  # frame rate / size
+
+    def set(self, *args):
+        return True
+
+    def read(self):
+        if self.n >= self.backlog:
+            time.sleep(self.period)  # waits for the network, like a live frame
+        self.n += 1
+        return True, np.full((4, 4, 3), self.n, np.uint8)
+
+    def release(self):
+        pass
+
+
+def test_the_backlog_ffmpeg_reads_ahead_when_opening_a_stream_is_dropped(monkeypatch):
+    import cv2
+
+    monkeypatch.setattr(cv2, "VideoCapture", _BufferedStream)
+    stream = CvGrabber(SourceSpec("rtsp://127.0.0.1/live", False))
+    stream.open()
+    first = stream.read()
+    # the 20 buffered frames are skipped, and so are the first two that had to be waited for (one slow
+    # read can be a busy CPU): the stream counts as live from the third
+    assert int(first[0, 0, 0]) == 23
+    t0 = time.monotonic()
+    assert int(stream.read()[0, 0, 0]) == 24 and time.monotonic() - t0 > 0.02
+    stream.close()
+
+
+def test_one_slow_read_in_the_backlog_does_not_end_the_drop(monkeypatch):
+    import cv2
+
+    class Busy(_BufferedStream):  # the CPU was busy for one read in the middle of the backlog
+        def read(self):
+            if self.n == 5:
+                time.sleep(0.05)
+            ok, frame = super().read()
+            return ok, frame
+
+    monkeypatch.setattr(cv2, "VideoCapture", Busy)
+    stream = CvGrabber(SourceSpec("http://127.0.0.1/stream.mjpg", False))
+    stream.open()
+    assert int(stream.read()[0, 0, 0]) == 23  # still no stale frame got through
+    stream.close()
+
+
+def test_files_and_cameras_keep_every_frame(monkeypatch):
+    import cv2
+
+    monkeypatch.setattr(cv2, "VideoCapture", _BufferedStream)
+    for spec in (SourceSpec("/some/clip.mp4", False), SourceSpec("/dev/video0", True)):
+        g = CvGrabber(spec, CaptureSettings(realtime_files=False))
+        g.open()
+        assert int(g.read()[0, 0, 0]) == 1  # nothing is dropped: there is no backlog to drop
+        g.close()
+
+
 def test_probe_source(tmp_path):
     clip = make_clip(tmp_path / "c.mp4", n=60)
     r = probe_source(SourceSpec(str(clip), False), CaptureSettings(loop_files=True), seconds=0.5)
