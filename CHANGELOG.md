@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.8.0
+
+Tracking that is several times faster, every frame of a video file, and a tracking file for every source.
+
+- **Every source writes its own tracking file by default.** A camera, a stream or a video file - there from the
+  start or joined later - gets `tracking_<source>.jsonl` next to the session's `tracking.jsonl` (which keeps
+  holding all of them). It is a complete tracking log in the same format (`TrackingLog` reads it; `frame_index`
+  counts the source's own frames, `set_index` points at the frame set of `tracking.jsonl`, timestamps are the time
+  of that source's own picture), opened with the source's first frame and finished with its `end` record when the
+  source leaves; a source that comes back continues in `tracking_<source>_2.jsonl`. A file that cannot be written
+  is skipped and logged once, never stopping the tracking. `live.source_logs` (on), `live --no-source-logs`,
+  Settings *Tracking file per source*; `summary.json` lists the files; the Replay download menu shows them.
+- **Several times faster, same models.** Measured with the real weights (YOLOv8m-pose + BoT-SORT, YOLOv8s at 1280 px,
+  4-vCPU Xeon with AMX, tracked frames per second): 1 source 1.9 -> 10.0, 2 sources 2.1 -> 10.5, 4 sources 1.7 -> 9.4.
+  - *bfloat16* (`runtime.precision`: `auto` / `fp32` / `bf16`): 3.0x for people and 3.3x for objects per picture on a CPU
+    with AMX, 99.7 % of the people found again, keypoints within a pixel; `auto` uses it on AMX CPUs, measures once on
+    AVX512-BF16-only ones, stays on float32 elsewhere (no probe, no start-up cost on AMX); GPUs run in half precision.
+    If bfloat16 fails on a machine, the models carry on in float32.
+  - *One size per batch*: a batch of two frames of different sizes was padded to a square and cost 581 ms against
+    391 ms one after the other.
+  - *Pictures in parallel* (`live.inference_workers`, 0 = automatic): the shared models get replicas
+    (`ModelPool`) and `Live2DPipeline` predicts up to that many frame sets at once while one thread finishes them in
+    the order the frames were taken (trackers, log, picture); a worker takes the next set only when it is free, so
+    it works on the newest pictures. `PoseGroup` splits into `infer_many` (parallel) and `associate_many` (the
+    per-camera trackers, in order).
+  - Ultralytics put torch's thread count back to cores-1 every time it set up a predictor, which made every replica use
+    nearly all the cores (50 s of spinning OpenMP threads in a 28 s run): the cores are now shared out and
+    Ultralytics' default is changed to match.
+  - *Objects less often* (`equipment.every_n_frames`, `live --equipment-every N`, Settings): looking on every 2nd /
+    3rd picture tracks 26 % / 42 % more frames; skipped pictures are logged without an `equipment` entry
+    (`CameraObservations2D.equipment_checked`), and the picture keeps drawing what was found last.
+  - What smaller inputs cost, measured on the real clip, is in the README (the defaults stay where small people and
+    objects are still found).
+- **Every frame of a video file** (`live.files_every_frame`, on; `--files-like-cameras` / Settings for the old behaviour):
+  a file source is read as fast as the tracker takes frames - never ahead of it, never dropping one, not paced, not
+  looped - stamped with the video's own time, and the session ends by itself when the last frame of the last file
+  has been tracked (a camera next to a file keeps the session open). The real 300-frame clip: 300 of 300 frames tracked
+  in 36 s, the tracking file and the annotated video on the video's clock, the GUI session goes live -> idle on its own.
+  A file read frame by frame is not recorded raw (it is already a recording of itself). 3D rigs keep their paced files.
+- Replay: the last picture is held for half a second past the end of a video (the log runs on a moment after it).
+- Settings: *Pictures tracked at once*, *Model precision*, *Look for objects every*, *Track every frame of video files*,
+  *Tracking file per source*. New `live`/`equipment`/`runtime` config keys: `inference_workers`, `files_every_frame`,
+  `source_logs`, `every_n_frames`, `precision`. Tests: shape grouping, replicas, precision, the parallel pipeline
+  (order, speed-up, same tracks, newest frames, failures, shutdown), per-source files, every-frame files at stream, source,
+  session and GUI level.
+
 ## 0.7.0
 
 The GUI tracks and records real video inputs - cameras, network streams and video files - any number of them,

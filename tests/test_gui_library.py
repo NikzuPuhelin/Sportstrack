@@ -453,6 +453,10 @@ def test_replay_takes_each_picture_from_the_overlay_video_that_was_running(tmp_p
     assert look(1.99) == (64, 200)  # within a frame of the cut
     assert look(2.2) == (128, 200)  # the second one, after the second camera connected
     assert look(3.5) == (128, 200)
+    assert look(3.8) == (
+        128,
+        200,
+    )  # the last picture is held for a moment past the end of its video
     assert look(4.4) is None  # recording was off
     assert look(5.2) == (128, 120)  # the third file
     assert look(99.0) is None

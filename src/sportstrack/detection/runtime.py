@@ -3,8 +3,8 @@
 A convolutional detector in bfloat16 is 2-3x faster than in float32 on a CPU that has the matrix units
 for it (Intel AMX / AVX512-BF16: recent Xeons and Core Ultra), with no visible change in what it finds
 (on 60 real frames, 99.7 % of the people are found again, keypoints within about a pixel).  On any other CPU
-bfloat16 is slower, so ``precision: auto`` *measures*: it times the model both ways on a dummy picture once and
-keeps the faster one.  GPUs run in half precision.
+bfloat16 is slower.  ``precision: auto`` therefore uses it on a CPU with AMX, *measures* on one with only
+AVX512-BF16 (once, on a small dummy picture) and stays on float32 elsewhere.  GPUs run in half precision.
 """
 
 from __future__ import annotations
@@ -25,17 +25,25 @@ PRECISIONS = ("auto", "fp32", "bf16")
 _CHOICES: dict[tuple, str] = {}
 
 
-def cpu_has_bf16() -> bool:
-    """Whether this CPU has bfloat16 matrix units (Intel AMX or AVX512-BF16).  Linux only."""
+def cpu_bf16() -> str | None:
+    """``"amx"`` (Intel AMX: bfloat16 matrix units, far faster than float32), ``"avx512"`` (AVX512-BF16: faster
+    in most cases, worth measuring) or ``None``.  Linux only."""
     try:
         with open("/proc/cpuinfo", encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("flags"):
                     flags = set(line.partition(":")[2].split())
-                    return bool(flags & {"amx_bf16", "avx512_bf16"})
+                    if "amx_bf16" in flags:
+                        return "amx"
+                    return "avx512" if "avx512_bf16" in flags else None
     except OSError:
         pass
-    return False
+    return None
+
+
+def cpu_has_bf16() -> bool:
+    """Whether this CPU has bfloat16 matrix units of any kind."""
+    return cpu_bf16() is not None
 
 
 def is_cpu(device: str) -> bool:
@@ -74,8 +82,9 @@ def choose_precision(
 ) -> str:
     """``"bf16"`` or ``"fp32"`` for a model on ``device``.
 
-    ``setting`` is ``"auto"`` (measure), ``"fp32"`` or ``"bf16"`` (as told).  ``probe(precision)`` returns
-    the seconds one prediction takes; it is only called when the CPU could do bfloat16 well at all."""
+    ``setting`` is ``"auto"``, ``"fp32"`` or ``"bf16"`` (as told).  Automatic: a CPU with AMX gets bfloat16
+    (it is 2-3x faster there, every time), one with only AVX512-BF16 is *measured* once - ``probe(precision)``
+    returns the seconds one prediction takes - and one without bfloat16 units stays on float32."""
     setting = (setting or "auto").lower()
     if setting not in PRECISIONS:
         raise ValueError(f"precision must be one of {', '.join(PRECISIONS)} (got {setting!r})")
@@ -85,8 +94,11 @@ def choose_precision(
         return "bf16"
     if key in _CHOICES:
         return _CHOICES[key]
+    kind = cpu_bf16()
     choice = "fp32"
-    if cpu_has_bf16():
+    if kind == "amx":
+        choice = "bf16"
+    elif kind == "avx512":
         try:
             t32, t16 = probe("fp32"), probe("bf16")
         except Exception:

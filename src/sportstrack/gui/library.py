@@ -418,9 +418,12 @@ class _Videos:
                     _, old = self._caps.popitem(last=False)
                     old["cap"].release()
             self._caps.move_to_end(key)
-            idx = round(video_t * (fps_hint or entry["fps"]))
-            if entry["n"] > 0 and idx == entry["n"]:
-                idx -= 1  # within a frame of the end (rounding at the cut between two files)
+            rate = fps_hint or entry["fps"]
+            idx = round(video_t * rate)
+            if entry["n"] > 0 and entry["n"] <= idx < entry["n"] + max(1, round(0.5 * rate)):
+                idx = (
+                    entry["n"] - 1
+                )  # just past the end (the log runs on a moment after the last picture)
             if idx < 0 or (entry["n"] > 0 and idx >= entry["n"]):
                 return None
             cap = entry["cap"]

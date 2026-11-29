@@ -201,7 +201,8 @@ def test_file_cameras_run_through_the_real_capture_threads(tmp_path, monkeypatch
     patch_detectors(monkeypatch)
     a = make_clip(tmp_path / "a.mp4", n=20)
     b = make_clip(tmp_path / "b.mp4", n=20)
-    session = _session(tmp_path / "out", devices=[str(a), str(b)], duration_s=2.0)
+    cfg = _cfg(files_every_frame=False)  # files as cameras: paced at their frame rate, looped
+    session = _session(tmp_path / "out", cfg, devices=[str(a), str(b)], duration_s=2.0)
     summary = session.run()
     assert session.mode == "2d" and summary.frames >= 8  # ~30 fps source, paced in real time
     log = TrackingLog(session.out_dir / "tracking.jsonl")
@@ -215,6 +216,23 @@ def test_file_cameras_run_through_the_real_capture_threads(tmp_path, monkeypatch
         320,
         240,
     ]  # looped past EOF (20-frame clip)
+
+
+def test_video_files_are_tracked_frame_by_frame_by_default(tmp_path, monkeypatch):
+    """The same two files, as they are meant to be used: every frame once, and the session is over."""
+    patch_detectors(monkeypatch)
+    a = make_clip(tmp_path / "a.mp4", n=20)
+    b = make_clip(tmp_path / "b.mp4", n=20)
+    session = _session(tmp_path / "out", devices=[str(a), str(b)], duration_s=30.0)
+    started = time.monotonic()
+    session.run()
+    assert time.monotonic() - started < 20  # it ended by itself, long before the 30 s it was given
+    per = {"a": 0, "b": 0}
+    for frame in TrackingLog(session.out_dir / "tracking.jsonl").frames2d():
+        for cid in frame.cameras:
+            per[cid] += 1
+    assert per == {"a": 20, "b": 20}  # every frame of each, no loop
+    assert session.summary["cameras"]["a"]["frames"] == 20
 
 
 def test_dead_camera_fails_fast_with_a_useful_message(tmp_path, monkeypatch):

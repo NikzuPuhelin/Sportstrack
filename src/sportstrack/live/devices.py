@@ -187,6 +187,11 @@ class SourceSpec:
         return f"SourceSpec(target={self.label!r}, v4l2={self.v4l2!r})"
 
 
+def is_file_source(spec: SourceSpec) -> bool:
+    """A video file (not a camera node, not a network stream)."""
+    return not spec.v4l2 and "://" not in str(spec.target)
+
+
 def parse_source(spec: str | int) -> SourceSpec:
     """Interpret a user-supplied camera argument.
 

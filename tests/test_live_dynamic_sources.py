@@ -360,8 +360,10 @@ def test_every_source_writes_its_own_tracking_file_by_default(rig):
         assert mine and all(list(f.cameras) == [cid] for f in mine)
         # the same detections as in the session's own log, frame for frame
         in_session = [f for f in combined if cid in f.cameras]
-        assert [f.timestamp for f in mine] == [f.timestamp for f in in_session]
         assert [f.set_index for f in mine] == [f.frame_index for f in in_session]
+        # each stamped with the time its own picture was taken, which is never after the set's time
+        assert all(m.timestamp <= s.timestamp + 1e-6 for m, s in zip(mine, in_session, strict=True))
+        assert [m.timestamp for m in mine] == sorted(m.timestamp for m in mine)
         assert log.end_record()["closed_cleanly"] is True
     summary = r.session.summary
     assert summary["tracking_files"] == {

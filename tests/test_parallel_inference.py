@@ -148,8 +148,19 @@ def test_pools_are_shared_by_every_group_of_the_same_weights(monkeypatch):
 # ------------------------------------------------------------------------------- precision
 
 
-def test_precision_is_measured_once_and_kept_only_where_it_is_faster(monkeypatch):
-    monkeypatch.setattr(rt, "cpu_has_bf16", lambda: True)
+def test_a_cpu_with_amx_gets_bfloat16_without_any_measuring(monkeypatch):
+    monkeypatch.setattr(rt, "cpu_bf16", lambda: "amx")
+    rt._CHOICES.clear()
+
+    def probe(which):
+        raise AssertionError("an AMX CPU is not measured (it would only delay the start)")
+
+    assert rt.choose_precision("auto", "cpu", probe, ("w", "cpu", 640)) == "bf16"
+    rt._CHOICES.clear()
+
+
+def test_a_cpu_with_only_avx512_bf16_is_measured_once_and_keeps_the_faster(monkeypatch):
+    monkeypatch.setattr(rt, "cpu_bf16", lambda: "avx512")
     rt._CHOICES.clear()
     timings = {"fp32": 0.30, "bf16": 0.10}
     asked = []
@@ -163,7 +174,16 @@ def test_precision_is_measured_once_and_kept_only_where_it_is_faster(monkeypatch
     assert asked == ["fp32", "bf16"]  # measured once, not again
     timings["bf16"] = 0.29  # not worth it: no real gain
     assert rt.choose_precision("auto", "cpu", probe, ("w2", "cpu", 640)) == "fp32"
-    # told what to do: no measuring
+    rt._CHOICES.clear()
+
+
+def test_precision_can_be_told_and_is_float32_off_a_cpu(monkeypatch):
+    monkeypatch.setattr(rt, "cpu_bf16", lambda: "avx512")
+    rt._CHOICES.clear()
+
+    def probe(which):
+        raise AssertionError("must not be measured")
+
     assert rt.choose_precision("fp32", "cpu", probe, ("w3", "cpu", 640)) == "fp32"
     assert rt.choose_precision("bf16", "cpu", probe, ("w3", "cpu", 640)) == "bf16"
     assert (
@@ -175,7 +195,7 @@ def test_precision_is_measured_once_and_kept_only_where_it_is_faster(monkeypatch
 
 
 def test_a_cpu_without_bfloat16_units_is_never_even_timed(monkeypatch):
-    monkeypatch.setattr(rt, "cpu_has_bf16", lambda: False)
+    monkeypatch.setattr(rt, "cpu_bf16", lambda: None)
     rt._CHOICES.clear()
 
     def probe(which):
@@ -186,7 +206,7 @@ def test_a_cpu_without_bfloat16_units_is_never_even_timed(monkeypatch):
 
 
 def test_a_failing_measurement_falls_back_to_float32(monkeypatch):
-    monkeypatch.setattr(rt, "cpu_has_bf16", lambda: True)
+    monkeypatch.setattr(rt, "cpu_bf16", lambda: "avx512")
     rt._CHOICES.clear()
 
     def probe(which):
@@ -194,6 +214,44 @@ def test_a_failing_measurement_falls_back_to_float32(monkeypatch):
 
     assert rt.choose_precision("auto", "cpu", probe, ("w", "cpu", 640)) == "fp32"
     rt._CHOICES.clear()
+
+
+def test_a_machine_that_cannot_run_bfloat16_carries_on_in_float32(monkeypatch):
+    class Picky(FakeModel):
+        def predict(self, images, **kw):
+
+            if getattr(self, "bf16", False):
+                raise RuntimeError("bf16 not supported")
+            return super().predict(images, **kw)
+
+    monkeypatch.setattr(rt, "cpu_bf16", lambda: "amx")
+    rt._CHOICES.clear()
+    model = Picky()
+    # the model refuses while the context says bf16: stand in for the context, which needs torch
+    monkeypatch.setattr(
+        "sportstrack.detection.shared.inference_context",
+        lambda precision, device: _Flag(model, precision == "bf16"),
+    )
+    g = PoseGroup(
+        PoseConfig(device="cpu"), model=model, tracker_factory=FakeTracker, precision="bf16"
+    )
+    assert g.precision == "bf16"
+    out = g.track_many({"a": frame("a", 2)})
+    assert len(out["a"]) == 2 and g.precision == "fp32"  # it went on, in float32
+    rt._CHOICES.clear()
+
+
+class _Flag:
+    """A stand-in for the autocast context: tells the fake model which precision it is called in."""
+
+    def __init__(self, model, bf16):
+        self.model, self.bf16 = model, bf16
+
+    def __enter__(self):
+        self.model.bf16 = self.bf16
+
+    def __exit__(self, *exc):
+        self.model.bf16 = False
 
 
 def test_the_cpu_flags_are_read_from_proc_cpuinfo(tmp_path, monkeypatch):
@@ -381,3 +439,74 @@ def test_a_source_that_fails_ends_the_run_with_its_error():
     with pytest.raises(OSError, match="cameras are gone"):
         pipe.run()
     assert len(sink.results) == 3  # everything taken before it was finished
+
+
+# ------------------------------------------------------------------------------- objects every Nth picture
+
+
+def checked(results, cid):
+    return [r.cameras[cid].equipment_checked for r in results if cid in r.cameras]
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_objects_are_looked_for_on_every_nth_picture_of_each_camera(workers):
+    source = Source(12, cams=("a", "b"))
+    pipe, sink, _ = pipeline(source, workers=workers)
+    pipe.cfg.equipment.every_n_frames = 3
+    pipe.run()
+    for cid in ("a", "b"):
+        assert checked(sink.results, cid) == [i % 3 == 0 for i in range(12)]  # in the order taken
+    # the detector really ran only on those pictures, and the others have no entry (not "nothing found")
+    from sportstrack.export.tracklog import frame2d_to_dict
+
+    rec = frame2d_to_dict(sink.results[1])["cameras"]["a"]
+    assert "equipment" not in rec and "people" in rec
+    assert "equipment" in frame2d_to_dict(sink.results[0])["cameras"]["a"]
+
+
+def test_every_picture_gets_the_detector_by_default():
+    pipe, sink, _ = pipeline(Source(6, cams=("a",)), workers=1)
+    pipe.run()
+    assert all(checked(sink.results, "a"))
+
+
+def test_a_log_remembers_which_pictures_were_not_looked_at(tmp_path):
+    import json
+
+    from sportstrack.export import JsonlExporter, TrackingLog, build_metadata
+
+    from .test_source_logs import result
+
+    skipped = result(1, ["a"])
+    skipped.cameras["a"].equipment = []
+    skipped.cameras["a"].equipment_checked = False
+    path = tmp_path / "t.jsonl"
+    w = JsonlExporter(path, build_metadata(Config(), ["a"], 30.0), mode="2d", cameras={"a": {}})
+    w.write(result(0, ["a"]))
+    w.write(skipped)
+    w.close()
+    frames = list(TrackingLog(path).frames2d())
+    assert [f.cameras["a"].equipment_checked for f in frames] == [True, False]
+    assert len(frames[0].cameras["a"].equipment) == 1
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert "equipment" in lines[1]["cameras"]["a"] and "equipment" not in lines[2]["cameras"]["a"]
+
+
+def test_the_picture_still_shows_what_was_found_last_on_the_pictures_in_between():
+    pipe, sink, _ = pipeline(Source(6, cams=("a",)), workers=1)
+    pipe.cfg.equipment.every_n_frames = 2
+    seen = []
+    pipe.hub.sinks.append(lambda img: seen.append(1))
+    pipe.run()
+    assert (
+        pipe._last_equip["a"] == sink.results[4].cameras["a"].equipment
+    )  # (the last one looked at)
+    assert len(seen) == 6  # and every picture was still drawn
+
+
+def test_the_cadence_must_be_at_least_one():
+    from sportstrack.config import ConfigError, config_from_dict
+
+    with pytest.raises(ConfigError, match="every_n_frames"):
+        config_from_dict({"equipment": {"every_n_frames": 0}})
+    assert config_from_dict({"equipment": {"every_n_frames": 4}}).equipment.every_n_frames == 4

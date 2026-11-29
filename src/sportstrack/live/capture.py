@@ -50,6 +50,10 @@ class CaptureSettings:
     max_read_failures: int = 5  # consecutive failed reads before the device is re-opened
     loop_files: bool = False  # restart file sources at EOF (testing without cameras)
     realtime_files: bool = True  # pace file sources at their native fps
+    # Every frame of a file is delivered: it is read as fast as the consumer takes frames (never ahead of
+    # it, never dropping one), stamped with the video's own time and not looped; at the end of the file
+    # the stream is *finished*.  Meant for file sources tracked for their data, not as a stand-in camera.
+    lossless: bool = False
     open_timeout_s: float = 8.0  # network streams: a host that does not answer must not hang us
 
 
@@ -188,6 +192,7 @@ class CameraStream:
     """Background capture of one camera into a ring buffer, with auto-reconnect."""
 
     ONLINE, OFFLINE, STARTING, STOPPED = "online", "offline", "starting", "stopped"
+    ENDED = "ended"  # a lossless file that has been read to its end
 
     def __init__(
         self,
@@ -217,6 +222,41 @@ class CameraStream:
         self.last_error: str | None = None
         self.reconnects = 0
         self.size = (0, 0)
+        self._consumed = -1  # lossless: the last frame the consumer has taken
+        self._origin: float | None = None  # lossless: the video's time zero on the clock
+        self.ended = False
+
+    # ------------------------------------------------------------------ lossless files
+    @property
+    def lossless(self) -> bool:
+        """Whether every frame of this (file) source is delivered, see :class:`CaptureSettings`."""
+        return self.settings.lossless
+
+    @property
+    def pending(self) -> int:
+        """Lossless: frames read that the consumer has not taken yet."""
+        return self._count - (self._consumed + 1)
+
+    @property
+    def finished(self) -> bool:
+        """A lossless file that has been read to its end and whose frames have all been taken."""
+        return self.ended and self.pending <= 0
+
+    def next_unconsumed(self) -> Snapshot | None:
+        """Lossless: the oldest frame the consumer has not taken yet (it has to :meth:`consume` it)."""
+        with self._lock:
+            want = self._consumed + 1
+            for snap in self._buffer:
+                if snap.index >= want:
+                    return snap
+            return None
+
+    def consume(self, index: int) -> None:
+        """Lossless: the consumer took frames up to ``index``; the reader may go on."""
+        with self._lock:
+            self._consumed = max(self._consumed, index)
+        with self._cond:
+            self._cond.notify_all()
 
     # ------------------------------------------------------------------ consumer side
     def add_listener(self, fn: Listener) -> None:
@@ -319,6 +359,9 @@ class CameraStream:
                 logger.warning("%s: read raised %r", self.camera_id, exc)
                 frame = None
             if frame is None:
+                if s.lossless and self._count > 0:  # frames and then none: the end of the file
+                    self._end(grabber)
+                    return
                 failures += 1
                 if failures >= s.max_read_failures:
                     self._fail(f"{failures} failed reads; re-opening")
@@ -330,9 +373,33 @@ class CameraStream:
                     self._stop.wait(0.005)
                 continue
             failures = 0
-            self.push(frame)
+            if s.lossless:
+                self._push_lossless(frame)
+            else:
+                self.push(frame)
         if grabber is not None:
             self._safe_close(grabber)
+
+    # ------------------------------------------------------------------ lossless files
+    def _push_lossless(self, frame: np.ndarray) -> None:
+        """Deliver a frame of a file: stamped with the video's own time, and then wait until the consumer
+        has taken enough of what was read, so that no frame is ever pushed out of the ring buffer."""
+        if self._origin is None:
+            self._origin = self._clock()
+        self.push(frame, self._origin + self._count / (self._nominal_fps or 30.0))
+        room = max(1, self._buffer.maxlen - 1)  # type: ignore[operator]
+        with self._cond:
+            while self.pending >= room and not self._stop.is_set():
+                self._cond.wait(0.05)
+
+    def _end(self, grabber: FrameGrabber) -> None:
+        """The file has been read to its end (its frames may still be waiting to be taken)."""
+        self._safe_close(grabber)
+        self.ended = True
+        self.status = self.ENDED
+        logger.info("%s: end of file after %d frames", self.camera_id, self._count)
+        with self._cond:
+            self._cond.notify_all()
 
     def _fail(self, message: str) -> None:
         self.last_error = message

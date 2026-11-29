@@ -119,6 +119,14 @@ TUNABLES: tuple[Tunable, ...] = (
         options=("MJPG", "YUYV"),
     ),
     Tunable(
+        "live.files_every_frame",
+        "Track every frame of video files",
+        "Cameras",
+        "bool",
+        "A video file is tracked frame by frame - every frame, once through, in the video's own time - and "
+        "the session ends when it is done. Off: it stands in for a camera (paced, frames dropped, looped).",
+    ),
+    Tunable(
         "live.source_logs",
         "Tracking file per source",
         "Cameras",
@@ -171,6 +179,18 @@ TUNABLES: tuple[Tunable, ...] = (
         0.02,
         0.9,
         0.01,
+    ),
+    Tunable(
+        "equipment.every_n_frames",
+        "Look for objects every",
+        "Detection",
+        "int",
+        "Look for balls and rackets on every Nth picture of a source only: 2 tracks about a third more "
+        "frames. The pictures skipped are logged without an object entry.",
+        1,
+        30,
+        1,
+        unit="pictures",
     ),
     Tunable(
         "equipment.use_sahi",

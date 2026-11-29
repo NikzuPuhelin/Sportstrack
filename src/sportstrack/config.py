@@ -50,6 +50,10 @@ class EquipmentConfig:
             "skis",
         ]
     )
+    # Look for objects on every Nth picture of a source (live 2D tracking).  The detector costs about as much as
+    # the people tracking at its default size, so 2 gives roughly a third more tracked frames; the pictures it
+    # skips are logged without an ``equipment`` entry (not "nothing found").
+    every_n_frames: int = 1
     use_sahi: bool = False
     sahi_slice_size: int = 640
     sahi_overlap_ratio: float = 0.2
@@ -255,6 +259,10 @@ class LiveConfig:
     overlay_codec: str = "mp4v"
     raw_codec: str = "MJPG"
     raw_buffer_mb: int = 512  # memory all raw recorders together may hold for frames awaiting disk
+    # A video file given as a source is tracked frame by frame - every frame, as fast as the tracker takes them,
+    # in the video's own time, once through - and the session ends when the last file has been tracked.  Off:
+    # a file stands in for a camera (paced at its frame rate, frames dropped when tracking is slower, looped).
+    files_every_frame: bool = True
     # Pictures tracked at the same time in a 2D session: model copies that predict in parallel (what
     # keeps every core of a CPU busy).  0 = automatic: one per CPU core (at most 8), 1 on a GPU.
     inference_workers: int = 0
@@ -333,6 +341,7 @@ def validate_config(cfg: Config) -> Config:
             "runtime.precision must be auto / fp32 / bf16",
         ),
         (cfg.live.inference_workers >= 0, "live.inference_workers must be >= 0 (0 = automatic)"),
+        (cfg.equipment.every_n_frames >= 1, "equipment.every_n_frames must be >= 1"),
         (cfg.runtime.max_camera_failures >= 1, "runtime.max_camera_failures must be >= 1"),
         (
             set(cfg.export.formats) <= {"json", "csv", "jsonl"},

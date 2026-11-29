@@ -297,6 +297,10 @@ def _apply_live_overrides(cfg, args: argparse.Namespace) -> None:
         live.record_raw = True
     if args.no_source_logs:
         live.source_logs = False
+    if args.equipment_every is not None:
+        cfg.equipment.every_n_frames = args.equipment_every
+    if args.files_like_cameras:
+        live.files_every_frame = False
     if args.workers is not None:
         cfg.runtime.workers = args.workers
     if args.pose_model:
@@ -685,6 +689,19 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--pose-model", help="pose weights, e.g. yolov8n-pose.pt for speed")
     lv.add_argument("--equipment-model", help="equipment detector weights")
     lv.add_argument("--no-equipment", action="store_true", help="pose only (faster)")
+    lv.add_argument(
+        "--files-like-cameras",
+        action="store_true",
+        help="video files stand in for cameras (paced at their frame rate, frames dropped when "
+        "tracking is slower, looped) instead of being tracked frame by frame, once through",
+    )
+    lv.add_argument(
+        "--equipment-every",
+        type=int,
+        metavar="N",
+        help="look for objects (balls, rackets) on every Nth picture of a source only: more "
+        "tracked frames, no entry for the pictures skipped (default 1 = every picture)",
+    )
     lv.add_argument("--duration", type=float, help="stop after this many seconds")
     lv.add_argument("--max-frames", type=int, help="stop after this many tracked frames")
     lv.add_argument(

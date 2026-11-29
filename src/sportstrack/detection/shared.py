@@ -200,12 +200,17 @@ class _Predictor:
         else:
             self._pool = shared_pool(weights, self._device, replicas)
         self._precision = "fp32"
+        self._bf16_worked = False  # (a prediction in bfloat16 has gone through)
         self._extra = half_kwargs(self._device, precision)
 
         def probe(which: str) -> float:
-            dummy = np.zeros((int(imgsz * 0.6) // 32 * 32 or 32, imgsz, 3), np.uint8)
+            size = min(
+                imgsz, 640
+            )  # (the ratio of the two does not depend on the size: a small one is quick)
+            dummy = np.zeros((int(size * 0.6) // 32 * 32 or 32, size, 3), np.uint8)
+            kwargs = {**self._kwargs, "imgsz": size}
             with self._pool.lease() as m, inference_context(which, self._device):
-                return time_predictions(lambda: m.predict(dummy, **self._kwargs), runs=3)
+                return time_predictions(lambda: m.predict(dummy, **kwargs), runs=2)
 
         self._precision = choose_precision(
             precision, self._device, probe, (weights, self._device, imgsz)
@@ -223,12 +228,25 @@ class _Predictor:
 
     def _predict_batch(self, images: list[np.ndarray]) -> list[Any]:
         """One batch of pictures of one size."""
+        try:
+            return self._predict_batch_as(images, self._precision)
+        except Exception:
+            if self._precision != "bf16" or self._bf16_worked:
+                raise
+            # bfloat16 was chosen but this machine cannot run it: carry on in float32
+            logger.warning("bfloat16 prediction failed; using float32", exc_info=True)
+            self._precision = "fp32"
+            return self._predict_batch_as(images, "fp32")
+
+    def _predict_batch_as(self, images: list[np.ndarray], precision: str) -> list[Any]:
         with contextlib.ExitStack() as stack:
             if self._ext_lock is not None:
                 stack.enter_context(self._ext_lock)
             model = stack.enter_context(self._pool.lease())
-            stack.enter_context(inference_context(self._precision, self._device))
-            return list(model.predict(images, batch=len(images), **self._kwargs, **self._extra))
+            stack.enter_context(inference_context(precision, self._device))
+            out = list(model.predict(images, batch=len(images), **self._kwargs, **self._extra))
+        self._bf16_worked = self._bf16_worked or precision == "bf16"
+        return out
 
     def _predict(self, images: list[np.ndarray]) -> list[Any]:
         """Results in the order of ``images``; pictures of one size share a batch, others never do."""

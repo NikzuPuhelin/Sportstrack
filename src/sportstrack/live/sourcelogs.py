@@ -107,9 +107,8 @@ class SourceLogs:
                 n = self._counts.get(cid, 0)
                 self._counts[cid] = n + 1
             try:
-                writer.write(
-                    FrameResult2D(n, result.timestamp, {cid: obs}, set_index=result.frame_index)
-                )
+                when = (result.camera_timestamps or {}).get(cid, result.timestamp)
+                writer.write(FrameResult2D(n, when, {cid: obs}, set_index=result.frame_index))
             except (OSError, ValueError):  # (ValueError: the file was closed as the source left)
                 with self._lock:
                     if cid in self._left:

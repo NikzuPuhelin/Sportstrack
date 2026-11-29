@@ -210,6 +210,9 @@ class CameraObservations2D:
     people: list[PersonDetection2D] = field(default_factory=list)
     equipment: list[EquipmentDetection2D] = field(default_factory=list)
     ball_tracks: list[Ball2D] = field(default_factory=list)  # filled by the clip tracker
+    # False: the object detector was not run on this picture (``equipment.every_n_frames``), so an empty
+    # ``equipment`` means "not looked at", not "nothing there".
+    equipment_checked: bool = True
 
 
 @dataclass
@@ -221,3 +224,6 @@ class FrameResult2D:
     cameras: dict[str, CameraObservations2D] = field(default_factory=dict)
     # In a per-source tracking file: the frame set of the session's ``tracking.jsonl`` this belongs to.
     set_index: int | None = None
+    # When each camera's own picture of this set was taken (the set's ``timestamp`` is one time for all); the
+    # per-source tracking files use it.  Not part of tracking.jsonl.
+    camera_timestamps: dict[str, float] | None = None

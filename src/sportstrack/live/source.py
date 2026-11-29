@@ -122,8 +122,14 @@ class LiveFrameSource:
 
     def _poll_independent(self) -> SyncedFrameSet | None:
         now = self._clock()
+        streams = self.capture.streams
         fresh: dict[str, Snapshot] = {}
-        for cid, stream in self.capture.streams.items():
+        for cid, stream in streams.items():
+            if stream.lossless:  # a file read frame by frame: the next frame, whenever it is taken
+                snap = stream.next_unconsumed()
+                if snap is not None:
+                    fresh[cid] = snap
+                continue
             snap = stream.latest()
             if snap is None or now - snap.timestamp > self.stale_after_s:
                 continue  # silent for too long: not connected as far as this set is concerned
@@ -131,9 +137,11 @@ class LiveFrameSource:
                 fresh[cid] = snap
         if len(fresh) < self.min_cameras:
             return None
-        t_set = max(s.timestamp for s in fresh.values())
-        if self._last_ref is not None and t_set - self._last_ref < 0.75 / self.fps:
-            return None  # caps the rate of sets at target_fps
+        live = [s.timestamp for cid, s in fresh.items() if not streams[cid].lossless]
+        # the set is stamped by the cameras that are live; a set of files alone has the time of the videos
+        t_set = max(live) if live else max(s.timestamp for s in fresh.values())
+        if live and self._last_ref is not None and t_set - self._last_ref < 0.75 / self.fps:
+            return None  # caps the rate of sets at target_fps (every frame of a file is wanted: no cap)
         frames = {
             cid: CameraFrame(
                 camera_id=cid,
@@ -146,11 +154,20 @@ class LiveFrameSource:
             for cid, snap in fresh.items()
         }
         self._used.update({cid: snap.index for cid, snap in fresh.items()})
+        for cid, snap in fresh.items():
+            if streams[cid].lossless:
+                streams[cid].consume(snap.index)  # the reader may go on to the next frame
         out = SyncedFrameSet(self._index, t_set - self.epoch, frames)
         self._index += 1
-        self._last_ref = t_set
+        if live:
+            self._last_ref = t_set
         self.sets_emitted += 1
         return out
+
+    def all_finished(self) -> bool:
+        """Every source is a file that has been tracked to its last frame: there is nothing more to come."""
+        streams = self.capture.streams
+        return bool(streams) and all(s.lossless and s.finished for s in streams.values())
 
     # ------------------------------------------------------------------ FrameSource protocol
     def __iter__(self) -> Iterator[SyncedFrameSet]:
@@ -161,6 +178,8 @@ class LiveFrameSource:
             synced = self.poll()
             if synced is not None:
                 yield synced
+            elif not self.aligned and self.all_finished():
+                return  # the videos have been tracked to their last frame
             else:
                 self.capture.wait(0.05)
 

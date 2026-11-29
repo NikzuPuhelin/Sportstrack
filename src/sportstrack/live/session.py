@@ -52,7 +52,7 @@ from ..export import (
     to_jsonable,
 )
 from .capture import CameraStream, CaptureSettings, CvGrabber, FrameGrabber, LiveCapture
-from .devices import assign_camera_ids, list_capture_devices, parse_source
+from .devices import assign_camera_ids, is_file_source, list_capture_devices, parse_source
 from .display import DisplayUnavailable, MjpegServer, WindowSink
 from .output import LiveOverlay, OutputHub
 from .pipeline2d import Live2DPipeline
@@ -169,15 +169,21 @@ class LiveSession:
         return hub.set_focus(camera)
 
     # ------------------------------------------------------------------ planning
-    def _settings_for(self, model: CameraModel | None) -> CaptureSettings:
+    def _every_frame(self, spec: Any) -> bool:
+        """Whether this source is read frame by frame (a file in a 2D session, see ``files_every_frame``)."""
+        return bool(self.cfg.live.files_every_frame and not self._rig and is_file_source(spec))
+
+    def _settings_for(self, model: CameraModel | None, spec: Any = None) -> CaptureSettings:
         live = self.cfg.live
         width, height = (
             model.image_size if model is not None else (live.capture_width, live.capture_height)
         )
+        every_frame = spec is not None and self._every_frame(spec)
         return CaptureSettings(
             width=width, height=height, fps=live.capture_fps, fourcc=live.fourcc,
             buffer_frames=live.buffer_frames, reconnect_delay_s=live.reconnect_delay_s,
-            loop_files=True,  # a file standing in for a camera should behave like a live source
+            loop_files=not every_frame,  # a file standing in for a camera should behave like a live source
+            realtime_files=not every_frame, lossless=every_frame,
         )  # fmt: skip
 
     def _inference_workers(self) -> int:
@@ -342,8 +348,8 @@ class LiveSession:
             raise LiveStartError("mode 3d needs a rig file with a calibration for every camera")
 
         ids = list(sources)
-        settings = {c: self._settings_for(models[c] if models else None) for c in ids}
         self._rig = bool(models)  # (a calibrated rig works on one frame set at a time)
+        settings = {c: self._settings_for(models[c] if models else None, sources[c]) for c in ids}
         pose, equip = self._real_detectors(ids)
         return _Plan(
             mode="3d" if models else "2d",
@@ -491,8 +497,7 @@ class LiveSession:
 
         def delivering(cid: str) -> bool:
             stream = capture.streams.get(cid)
-            snap = stream.latest() if stream is not None else None
-            return snap is not None and time.monotonic() - snap.timestamp <= live.stale_after_s
+            return stream is not None and self._delivering(stream)
 
         # recording: overlay video is always available (toggle at runtime); raw only if asked for
         overlay_rec = OverlayRecorder(out, live.target_fps, live.overlay_codec)
@@ -633,6 +638,8 @@ class LiveSession:
     # ------------------------------------------------------------------ sources joining and leaving
     def _delivering(self, stream: CameraStream) -> bool:
         snap = stream.latest()
+        if stream.lossless:  # a file being tracked: there as long as it has frames to come
+            return snap is not None and not stream.finished
         return snap is not None and time.monotonic() - snap.timestamp <= self.cfg.live.stale_after_s
 
     def camera_status(self) -> dict[str, dict[str, Any]]:
@@ -716,7 +723,7 @@ class LiveSession:
         assert capture is not None and hub is not None and pipeline is not None
         pose, equipment = self._real_detectors([cid])  # one more camera's trackers
         pipeline.add_camera(cid, pose[cid], equipment[cid])
-        settings = self._settings_for(None)
+        settings = self._settings_for(None, spec)
         stream = CameraStream(cid, lambda: CvGrabber(spec, settings), settings)
         self._attach_raw(cid, stream)
         hub.add_camera(cid)
@@ -748,8 +755,8 @@ class LiveSession:
     def _attach_raw(self, cid: str, stream: CameraStream) -> None:
         """Record this camera's raw stream when raw recording is enabled."""
         live, controller = self.cfg.live, self.controller
-        if not live.record_raw or controller is None:
-            return
+        if not live.record_raw or controller is None or stream.lossless:
+            return  # (a file read frame by frame is already a recording of itself)
         assert self.out_dir is not None
         rec = RawRecorder(cid, self.out_dir, live.capture_fps, live.raw_codec, budget=self._budget)
         stream.add_listener(rec.on_frame)

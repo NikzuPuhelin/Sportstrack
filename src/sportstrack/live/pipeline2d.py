@@ -38,6 +38,7 @@ class _Inferred:
     people: Any
     equipment: Any
     pose_group: Any = None
+    equipment_ran: frozenset = frozenset()  # the cameras the object detector looked at
 
 
 class Live2DPipeline:
@@ -74,6 +75,10 @@ class Live2DPipeline:
         self.timer = StageTimer()
         self._tracks: set[tuple[str, int]] = set()
         self._pulled = 0
+        self._eq_seen: dict[str, int] = {}  # pictures seen per camera, for equipment.every_n_frames
+        self._last_equip: dict[
+            str, list
+        ] = {}  # what was last found, drawn on the pictures in between
 
     # ------------------------------------------------------------------ cameras joining / leaving
     def add_camera(self, camera_id: str, pose: PoseTracker, equipment: EquipmentDetector) -> None:
@@ -90,6 +95,8 @@ class Live2DPipeline:
                 self.pose_trackers.pop(camera_id, None),
                 self.equipment_detectors.pop(camera_id, None),
             )
+        self._eq_seen.pop(camera_id, None)
+        self._last_equip.pop(camera_id, None)
         for detector in gone:
             group = getattr(detector, "group", None)
             if group is not None:
@@ -131,6 +138,18 @@ class Live2DPipeline:
             }
             return frames, dict(self.pose_trackers), dict(self.equipment_detectors)
 
+    def _equipment_due(self, frames: Mapping[str, Any]) -> frozenset:
+        """The cameras whose picture of this set gets the object detector (``equipment.every_n_frames``).
+        Called once per set, in the order the sets were taken."""
+        every = max(1, self.cfg.equipment.every_n_frames)
+        due = set()
+        for cid in frames:
+            seen = self._eq_seen.get(cid, 0)
+            self._eq_seen[cid] = seen + 1
+            if seen % every == 0:
+                due.add(cid)
+        return frozenset(due)
+
     def _pose_group(self, pose: Mapping[str, Any]) -> Any:
         """The one :class:`PoseGroup` all of ``pose`` are views of, or ``None``."""
         groups = {id(g): g for d in pose.values() if (g := getattr(d, "group", None)) is not None}
@@ -138,7 +157,13 @@ class Live2DPipeline:
             return next(iter(groups.values()))
         return None
 
-    def _infer(self, frames: Mapping[str, Any], pose: Mapping, equipment: Mapping) -> _Inferred:
+    def _infer(
+        self,
+        frames: Mapping[str, Any],
+        pose: Mapping,
+        equipment: Mapping,
+        due: frozenset | None = None,
+    ) -> _Inferred:
         """Run the models on the frames.  May run on any thread, several at once (see the class)."""
         timer = self.timer
         group = self._pose_group(pose) if self.workers > 1 else None
@@ -150,9 +175,10 @@ class Live2DPipeline:
                 people: Any = group.infer_many(frames)
             else:
                 people = self._detect("pose", frames, pose, "track", "track_many")
+        looked = {c: f for c, f in frames.items() if due is None or c in due}
         with timer.stage("3b_equipment"):
-            equip = self._detect("equipment", frames, equipment, "detect", "detect_many")
-        return _Inferred(people, equip, group)
+            equip = self._detect("equipment", looked, equipment, "detect", "detect_many")
+        return _Inferred(people, equip, group, frozenset(looked))
 
     def _finish(
         self, synced: SyncedFrameSet, frames: Mapping[str, Any], inferred: _Inferred
@@ -168,11 +194,22 @@ class Live2DPipeline:
             worst = max((inferred.pose_group.failures.get(cid, 0) for cid in frames), default=0)
             if worst >= self.cfg.runtime.max_camera_failures:
                 raise CameraFailureError(f"pose failed {worst} consecutive frames on a camera")
+        ran = inferred.equipment_ran
         result = FrameResult2D(
             synced.index,
             synced.timestamp,
-            {cid: CameraObservations2D(people.get(cid, []), equip.get(cid, [])) for cid in frames},
+            {
+                cid: CameraObservations2D(
+                    people.get(cid, []), equip.get(cid, []), equipment_checked=cid in ran
+                )
+                for cid in frames
+            },
+            camera_timestamps={cid: f.timestamp for cid, f in frames.items()},
         )
+        for cid in (
+            ran & result.cameras.keys()
+        ):  # (a camera let go of meanwhile is no longer in the result)
+            self._last_equip[cid] = result.cameras[cid].equipment
         for cid, dets in people.items():
             self._tracks.update((cid, d.local_track_id) for d in dets if d.local_track_id >= 0)
         with timer.stage("5c_export"):
@@ -181,11 +218,16 @@ class Live2DPipeline:
             tiles: dict[str, np.ndarray | None] = dict.fromkeys(self.hub.camera_ids)
             for cid, frame in frames.items():
                 obs = result.cameras[cid]
+                # on a picture the object detector skipped, what it found last is still drawn
+                drawn = obs.equipment if obs.equipment_checked else self._last_equip.get(cid, [])
                 tiles[cid] = render_overlay_2d(
-                    frame.image, cid, obs.people, obs.equipment, synced.timestamp
+                    frame.image, cid, obs.people, drawn, synced.timestamp
                 )
             n_people = max((len(o.people) for o in result.cameras.values()), default=0)
-            n_objects = sum(len(o.equipment) for o in result.cameras.values())
+            n_objects = sum(
+                len(o.equipment if o.equipment_checked else self._last_equip.get(c, []))
+                for c, o in result.cameras.items()
+            )
             focus_tile = tiles.get(self.hub.focus) if self.hub.focus else None
             if focus_tile is not None and focus_tile.shape[1] > FOCUS_WIDTH:
                 k = FOCUS_WIDTH / focus_tile.shape[1]
@@ -207,7 +249,8 @@ class Live2DPipeline:
         frames, pose, equipment = self._snapshot(synced)
         if not frames:  # every camera of this set has just been let go of
             return FrameResult2D(synced.index, synced.timestamp, {})
-        return self._finish(synced, frames, self._infer(frames, pose, equipment))
+        due = self._equipment_due(frames)
+        return self._finish(synced, frames, self._infer(frames, pose, equipment, due))
 
     # ------------------------------------------------------------------ running
     def _results_in_turn(self, max_frames: int | None) -> Iterator[FrameResult2D]:
@@ -260,13 +303,14 @@ class Live2DPipeline:
                             state["pulled"] += 1
                             cond.notify_all()
                         return
+                    frames, pose, equipment = self._snapshot(synced)
+                    due = self._equipment_due(frames)  # (in the order the sets were taken)
                     with cond:
                         seq = state["pulled"]
                         state["pulled"] += 1
-                frames, pose, equipment = self._snapshot(synced)
                 outcome: Any
                 try:
-                    outcome = self._infer(frames, pose, equipment) if frames else None
+                    outcome = self._infer(frames, pose, equipment, due) if frames else None
                 except BaseException as exc:  # (re-raised in order by the finishing thread)
                     outcome = exc
                 with cond:

@@ -78,15 +78,21 @@ def frame2d_to_dict(r: FrameResult2D) -> dict[str, Any]:
                 }
                 for p in obs.people
             ],
-            "equipment": [
+            **(
                 {
-                    "label": e.label,
-                    "score": e.score,
-                    "bbox_xyxy": e.bbox_xyxy,
-                    "center_xy": e.center,
+                    "equipment": [
+                        {
+                            "label": e.label,
+                            "score": e.score,
+                            "bbox_xyxy": e.bbox_xyxy,
+                            "center_xy": e.center,
+                        }
+                        for e in obs.equipment
+                    ]
                 }
-                for e in obs.equipment
-            ],
+                if obs.equipment_checked  # (no key: the detector was not run on this picture)
+                else {}
+            ),
             **(
                 {
                     "ball_tracks": [
@@ -218,7 +224,7 @@ def frame2d_from_dict(d: Mapping[str, Any]) -> FrameResult2D:
             )
             for b in obs.get("ball_tracks", [])
         ]
-        cams[cid] = CameraObservations2D(people, equipment, balls)
+        cams[cid] = CameraObservations2D(people, equipment, balls, "equipment" in obs)
     return FrameResult2D(
         int(d["frame_index"]),
         float(d["timestamp_s"]),

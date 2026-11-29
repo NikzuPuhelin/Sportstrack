@@ -252,6 +252,7 @@ sportstrack live --demo --demo-scene football   # 22 players + 2 officials in co
 sportstrack live                                # every connected camera, 2D tracking; cameras plugged in later join
 sportstrack live --saved                        # ... plus the streams and files saved in the GUI
 sportstrack live --devices /dev/video0 rtsp://10.0.0.5/live clip.mp4   # exactly these sources
+sportstrack live --devices game.mp4             # a video file: every frame tracked once through, ends with the video
 sportstrack live --rig configs/live_rig.yaml    # calibrated rig -> 3D tracking (Global IDs, m/s)
 sportstrack live --record --record-raw          # also record the annotated view + raw streams
 ```
@@ -281,10 +282,17 @@ many you use at once, and only sources that are connected *right now* are listed
 * **A network stream is live when it joins.** Opening a stream makes FFmpeg read ahead by about a second and hand
   that over in one burst; those stale frames are dropped, so the picture, the recorded timestamps and the measured
   frame rate describe what is happening now.
+* **A video file is tracked frame by frame.** A file is not a camera: every frame of it is tracked, once through,
+  as fast as the tracker takes them (never ahead of it, never dropping or repeating one), in the *video's own
+  time* - the log, its `tracking_<source>.jsonl` and the annotated video all follow the video's clock - and the
+  session ends by itself when the last frame of the last file has been tracked. A file next to cameras is tracked
+  the same way while the cameras go on. `--files-like-cameras` (or *Track every frame of video files* off in
+  Settings) gives the old behaviour: a file paced at its frame rate, frames dropped when tracking is slower,
+  looped. Rig files (3D) keep their cameras paced and looped.
 * **Cost grows slowly with the count.** The detection models are loaded once per weights file and shared by every
-  camera - each camera still has its own tracker, so IDs never mix between cameras - and the cameras of one frame
-  set go through the model in a single batched pass. Every source is read on its own thread and tracked as soon as
-  its newest picture arrives, so a slow stream does not hold the others back. The picture keeps within
+  camera - each camera still has its own tracker, so IDs never mix between cameras. Every source is read on its
+  own thread and tracked as soon as its newest picture arrives, so a slow stream does not hold the others back
+  (how the work is spread is under *Speed*, below). The picture keeps within
   `live.mosaic_max_width` (1920 px) by shrinking its tiles, and the raw recorders share one memory budget
   (`live.raw_buffer_mb`, 512 MB): past it a frame is left out of the *recording* - capture and tracking never wait.
 * **Recording follows the set.** Every source gets its own raw file, with timestamps, from the moment it joins. The
@@ -294,6 +302,41 @@ many you use at once, and only sources that are connected *right now* are listed
   joins or leaves (`{"type": "camera", "event": "added" | "removed" | "gone", ...}`).
 * **3D stays a fixed rig.** Triangulation needs calibrated, synchronised cameras, so a `--rig` session keeps the
   cameras it was given.
+
+**Speed.** Tracking people (YOLOv8m-pose + BoT-SORT) and objects (YOLOv8s at 1280 px) in every picture is a lot
+of arithmetic, and `live` spends it so that as many pictures as possible are tracked:
+
+* **bfloat16** (`runtime.precision`, default `auto`). On a CPU with AMX (recent Xeons) or AVX512-BF16 the detectors run
+  in bfloat16, 3.0x faster for people and 3.3x for objects per picture, with no visible change in what they find
+  (on 60 real frames 99.7 % of the people are found again, keypoints within about a pixel). `auto` uses it on AMX
+  CPUs, measures once on AVX512-BF16-only ones and stays on float32 elsewhere; GPUs run in half precision.
+* **One size per batch.** A batch of mixed picture sizes is padded to a square: two frames of different cameras
+  cost 581 ms together and 391 ms one after the other (float32, this machine). Pictures are batched by size only.
+* **Pictures in parallel** (`live.inference_workers`, default 0 = automatic: one per CPU core, one on a GPU). Several
+  frame sets are predicted at the same time, each on a copy of the models and its share of the cores, while one
+  thread takes the results in the order the frames were taken (trackers, log, picture). A worker takes the next set
+  only when it is free, so it works on the newest pictures. The cores of a CPU scale far better across pictures
+  than inside one.
+* **Objects less often** (`equipment.every_n_frames`, `--equipment-every N`, default 1). The object detector costs
+  more than the people tracking at its size; looking on every 2nd / 3rd picture only tracks 26 % / 42 % more
+  frames. The pictures it skipped are logged without an `equipment` entry (not "nothing found") and the picture
+  keeps showing what was found last.
+
+Measured end to end, with the real weights, one 854x480 H.264 source per line, no display (tracked frames per
+second; a 4-vCPU Intel Xeon with AMX - yours will differ):
+
+| sources | 0.7.0 | now | |
+|---|---|---|---|
+| 1 | 1.9 | 10.0 | 5.6 from bfloat16 + one size per batch, the rest from running pictures in parallel |
+| 2 | 2.1 (1.1 each) | 10.5 (5.3 each) | |
+| 4 | 1.7 (0.4 each) | 9.4 (2.4 each) | the machine is the limit: all four cores are busy |
+| 1, objects every 2nd / 3rd picture | | 11.7 / 13.2 | |
+
+A whole 300-frame clip (every frame, one source): 300 of 300 frames tracked in 36 s. What a smaller input costs, on
+that clip (people / objects found again relative to the default size - not against a ground truth): people at 512
+px 1.8x faster but 79 % found again, at 448 px 2.1x / 84 %, at 320 px 2.5x / 71 %; objects at 960 px 1.7x faster but
+21 % found again, at 640 px 2.7x / 18 %. The defaults stay where small people and small objects are still found;
+`pose.imgsz`, `equipment.imgsz` and the model files are yours to trade.
 
 **What you see.** All cameras are tiled into one picture with the tracking on top (in 3D mode the
 reprojected skeletons coloured by Global ID, so an ID swap is a visible colour flip) and a status
@@ -392,8 +435,9 @@ round-tripping the log. **Run end to end with real inputs and real YOLOv8 weight
 password) that came up while the file was being tracked - started, recorded (annotated + raw), tracked and replayed
 through the GUI. A stream's tile appeared when it connected, disappeared when it went away and came back when it
 did, the recording continued in new files at each change, and the password appeared nowhere but the file of saved
-sources. With the default models a 4-core CPU tracks about 1.3 frames per second for two sources: tracking rate, not
-capture, is the limit there, and batching helps on a GPU, not on a CPU. **Not verified here:** real V4L2 hardware (no
+sources. A 10-second clip was also tracked frame by frame through the GUI backend: 300 of 300 frames in 36 s, the session
+ending by itself, its tracking file, annotated video and replay all on the video's clock. The speed figures are under
+*Speed* above; tracking rate, not capture, is the limit. **Not verified here:** real V4L2 hardware (no
 camera was available), a physical IP camera (the RTSP test server asked for no authentication, did not offer UDP and
 is nobody's firmware), and the desktop window on a real display. Expect small fixes on first contact with your
 particular cameras.
@@ -426,7 +470,7 @@ sportstrack gui --install-launcher   # adds ReplayMaster to your Linux applicati
 
 **Made personal.** *Snow* (light), *Polar night* (dark) or follow the system; accent colours *Fjord*, *Pine*,
 *Frost*, *Amber* and *Lingonberry*; speeds in m/s, km/h or mph; comfortable or compact density. These are kept
-in your browser. The 21 most useful **tracking parameters** (models, confidence, association gate, smoothing,
+in your browser. The 26 most useful **tracking parameters** (models, confidence, association gate, smoothing,
 event thresholds, threads ...) are plain form controls, validated by the same rules as the CLI, saved on this
 computer (`~/.config/replaymaster/gui.json`) and applied to every session you start from the GUI. Changed values
 are marked and can be reset one by one.
@@ -595,13 +639,16 @@ supported - see above; the browser stream is a local viewer with no authenticati
    not modelled. On the synthetic bouncing-ball scene it is neutral (2.5 -> 2.8 cm); its benefit
    is for real, mostly-airborne balls (`ballistic_labels: []` turns it off).
 5. Replace the colour-histogram Re-ID with an OSNet/torchreid encoder for same-kit players.
-6. Live 2D inference batches the cameras of a frame set through one shared model; that was checked for equal results
-   against one model per camera on real weights, but the speed-up only exists on a GPU (not tried here) - on a CPU it
-   is neutral. TensorRT export is untried. The tracker each camera gets from the shared model does no appearance
-   re-identification (BoT-SORT with `with_reid` on falls back to one model per camera).
-7. Sources can join and leave a running 2D session, not a 3D rig (it needs its calibrated cameras). A video file is a
-   source like any other: it is paced like a camera and starts over at its end, so it never "ends" the way a clip
-   given to `track-video` does.
+6. Live 2D inference shares one model between the cameras (checked for equal results against one model per camera on
+   real weights) and runs several pictures at once on a CPU. On a GPU it batches the cameras of a set and runs in half
+   precision - not tried here, no GPU was available. TensorRT, ONNX and OpenVINO exports are untried (they might
+   be faster again). The tracker each camera gets from the shared model does no appearance re-identification
+   (BoT-SORT with `with_reid` on falls back to one model per camera). Parallel pictures need the shared pose model.
+   About a quarter of the CPU stays idle while the pictures wait for each other's Python code (the GIL); separate
+   processes would take it back at the cost of a much bigger design.
+7. Sources can join and leave a running 2D session, not a 3D rig (it needs its calibrated cameras). A video file is
+   tracked frame by frame and ends with its last frame; its raw stream is not recorded again, and for 3D rigs files
+   are still paced and looped.
 8. Open3D viewer, real-footage benchmark harness.
 
 ## Licensing note
