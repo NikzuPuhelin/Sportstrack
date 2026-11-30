@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sportstrack"
-version = "0.10.0"
+version = "0.11.0"
 description = "Multi-camera 3D motion and equipment tracking (MVP skeleton)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,6 +14,9 @@ dependencies = ["numpy", "scipy", "opencv-python-headless", "pyyaml"]
 dev = ["pytest", "ruff", "build"]
 viz = ["rerun-sdk"]
 models = ["ultralytics", "sahi"]  # the detection stack: real footage and live tracking (PyTorch comes with it)
+gpu = [  # video models on an NVIDIA GPU (`sportstrack aivideo run --engine local`); install PyTorch first: `sportstrack gpu --install`
+    "diffusers>=0.35", "transformers", "accelerate", "safetensors", "sentencepiece", "protobuf", "ftfy", "Pillow",
+]
 all = ["ultralytics", "sahi", "rerun-sdk"]
 
 [project.urls]

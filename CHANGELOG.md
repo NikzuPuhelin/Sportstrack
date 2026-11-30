@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.11.0
+
+A bridge from a pack to video models on **every NVIDIA GPU**: it finds the GPUs, picks the PyTorch build that has kernels
+for them, fits a model to the card's memory and runs it - or hands the clips to a ComfyUI server. Full guide: `docs/gpu.md`.
+
+- **`sportstrack gpu`** (`--install`, `--torch-index`, `--probe`, `--json`, `--gpu N`; package `sportstrack.gpu`): the GPUs from
+  `nvidia-smi` (older drivers, unified memory, `CUDA_VISIBLE_DEVICES`, WSL / Windows locations; PyTorch as the fallback), their
+  generation (Kepler to Blackwell: bfloat16, fp8, FlashAttention), and **which PyTorch build to install**. The default wheel is
+  built for CUDA 13 and has no kernels for Maxwell, Pascal and Volta (GTX 9xx / 10xx, Titan V, V100) - `pip install torch` works and
+  the first operation fails - and Blackwell needs CUDA 12.8+; the choice follows the GPUs and the driver, and the check of an
+  *installed* build reads what it says about itself (`get_arch_list`). `--probe` runs small tests on the card (fp16 / bf16 maths,
+  attention, 3D convolution, 8-bit storage, fp16 agreeing with fp32).
+- **`aivideo plan`**: each video model planned for a GPU (or one you describe: `--vram-gb --cc --ram-gb`): number format, where the
+  weights live (all on the GPU / model / group / sequential offload, 8-bit weight storage), where the text encoder runs, tiled
+  decoding, a smaller picture - from the pack's clips or the models' own sizes - and the `pack` options for clips that fit.
+  `pack --for-gpu` makes such a pack.
+- **`aivideo run --engine local`**: AnimateDiff + ControlNet (pose, depth) and Wan 2.1 VACE 1.3B / 14B through `diffusers`, loaded
+  once and used for every clip. The family is chosen from the pack and the card; an out-of-memory error steps down to the next, more
+  frugal plan (and the following clips keep it), a model that writes blank pictures gets a 32-bit decoder and then 32-bit maths,
+  errors say what to do (`no kernel image`, a missing package, a model that cannot be downloaded). Prompts are encoded on the CPU
+  when the card cannot hold Wan's 11 GB text encoder. `--dry-run` shows the plan and loads nothing.
+- **`aivideo run --engine comfyui` / `comfy-check`**: a workflow saved in API format with `{pose}`, `{prompt}`, `{seed}` ... where
+  the clip's values go; each clip's files are uploaded, the workflow is queued, waited for and the video it wrote is taken. The
+  server's GPU and node types are checked first.
+- `sportstrack doctor` has a `gpu` check (15 checks); the installer's `--gpu` installs the PyTorch build `sportstrack gpu`
+  chooses, `--video-models` adds what the local engine needs; the `gpu` extra (`diffusers`, `transformers`, `accelerate` ...: install
+  PyTorch first). The AnimateDiff pack profile now takes any clip length (windows of 16 frames, as FreeNoise does).
+- **Verified**: the hardware logic, the planner over many cards (properties of the memory model), the engine with a fake model
+  (planning, loading, out-of-memory step-down, blank pictures), the ComfyUI client and engine against a fake server over HTTP, `run_pack`
+  with both engines, the command line, the doctor check, the installer's dry run, and the arguments the adapters pass to
+  `diffusers` against its 0.43 source. **Not verified: anything on a GPU** - no model was loaded, no download made; the memory
+  numbers are estimates, the adapters were not run through `diffusers` (installing it into the test environment was refused), the
+  installer's `--gpu` path was not run, and `shellcheck` was not available - see *What was checked* in `docs/gpu.md`.
+
 ## 0.10.0
 
 Tracking data that video-generating AI models can use, and replays made from it. Full guide: `docs/ai-replay.md`.

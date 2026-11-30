@@ -569,6 +569,13 @@ defaults are starting points. Everything - the
 pipeline, which model takes which control, training sets, limits, rights and labelling - is in
 **[docs/ai-replay.md](docs/ai-replay.md)**.
 
+**On an NVIDIA GPU** (any generation PyTorch still supports, from Maxwell - GTX 9xx - to Blackwell): `sportstrack gpu` says which PyTorch build runs on the card
+(the default wheel has no kernels for GTX 9xx / 10xx, Titan V and V100), `sportstrack aivideo plan` which video model fits it and how
+(precision, offloading, picture size), `aivideo pack ... --for-gpu` makes clips of a size it can generate, and
+`aivideo run PACK --engine local` makes them (or `--engine comfyui --workflow wf.json` on a ComfyUI server). It steps down to a more
+frugal plan if the card runs out of memory. **Built and tested with stand-ins, not run on a GPU** - see
+**[docs/gpu.md](docs/gpu.md)**.
+
 ## Layout
 
 ```
@@ -599,6 +606,8 @@ src/sportstrack/
   backend/      paths (standard folders, REPLAYMASTER_* settings), weights (verified model downloads), doctor (readiness
                 checks), serve (headless server, access token, autostart), service (systemd), cli (serve, doctor, health,
                 models, service, token)
+  gpu/          NVIDIA GPUs: inventory (nvidia-smi / PyTorch), architecture table, which PyTorch build runs on them, probe, cli
+  aivideo/engines/  families + planner (fit a model to a GPU's memory), the local engine (diffusers adapters), ComfyUI bridge, cli
   aivideo/      scene (load, clean, score 2D / 3D tracking), views (source, follow crop, virtual 3D cameras), render (pose, depth,
                 boxes, proxy, trail, top-down control videos), profiles (clip geometry per model family), captions, appearance
                 (jersey colours), pack (clips, manifest, datasets), runner (a generator per clip, stitching), verify (did the
@@ -654,7 +663,9 @@ supported - see above; the browser stream is a local viewer with no authenticati
   NFL-style play with exact ground truth, not from a real game.
 * **AI video** (`sportstrack aivideo`): the control videos, packs, runner and verifier are tested and were run on a real
   clip and on the simulated play; **no video-generation model was run**, so how well any model follows a pack is
-  untested (`docs/ai-replay.md`).
+  untested (`docs/ai-replay.md`). The **NVIDIA GPU bridge** (`sportstrack gpu`, `--engine local | comfyui`) is tested with
+  stand-ins (a fake model, a fake ComfyUI server, `diffusers`' source for the call signatures) and has **not been run on a GPU**
+  (`docs/gpu.md`).
 * **Throughput** in the demo excludes neural-net inference. Real FPS will be dominated by two YOLO
   passes per camera per frame.
 
