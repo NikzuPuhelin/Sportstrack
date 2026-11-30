@@ -22,6 +22,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ..video import VideoWriterError, open_video_writer
 from .capture import Snapshot
 
 logger = logging.getLogger(__name__)
@@ -32,13 +33,10 @@ class RecorderError(RuntimeError):
 
 
 def _open_writer(path: Path, fourcc: str, fps: float, size: tuple[int, int]) -> cv2.VideoWriter:
-    vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*fourcc[:4].ljust(4)), fps, size)
-    if not vw.isOpened():
-        raise RecorderError(
-            f"cannot write {path}: OpenCV has no usable {fourcc!r} encoder "
-            "(try --codec MJPG with an .avi container)"
-        )
-    return vw
+    try:
+        return open_video_writer(path, fps, size, fourcc)
+    except VideoWriterError as exc:
+        raise RecorderError(f"{exc} (try --codec MJPG with an .avi container)") from exc
 
 
 def _extension(fourcc: str) -> str:

@@ -61,6 +61,7 @@ from .types import (
     FrameResult2D,
     PersonDetection2D,
 )
+from .video import VideoWriterError, open_video_writer
 from .viz.overlay2d import render_overlay_2d
 
 BALL_LABEL = "sports ball"
@@ -368,11 +369,9 @@ def track_clip(
     )
     writer: cv2.VideoWriter | None = None
     if opts.overlay:
-        writer = cv2.VideoWriter(
-            str(out / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
-        )
-        if not writer.isOpened():
-            writer = None
+        try:
+            writer = open_video_writer(out / "overlay.mp4", fps, (width, height))
+        except VideoWriterError:
             say("warning: OpenCV has no usable mp4v encoder; no overlay video is written")
 
     ball_tracker = BallTracker2D(opts.ball, (width, height))

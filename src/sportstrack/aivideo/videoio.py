@@ -16,6 +16,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ..video import VideoWriterError, open_video_writer
+
 
 class VideoError(RuntimeError):
     """A video cannot be read or written (the message says why)."""
@@ -153,11 +155,10 @@ class VideoSink:
         elif codec == "h264":
             raise VideoError("H.264 needs the ffmpeg binary with libx264")
         else:
-            self._cv = cv2.VideoWriter(
-                str(self.path), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, self.size
-            )
-            if not self._cv.isOpened():
-                raise VideoError(f"cannot write {self.path}")
+            try:
+                self._cv = open_video_writer(self.path, self.fps, self.size)
+            except VideoWriterError as exc:
+                raise VideoError(str(exc)) from exc
 
     @property
     def codec(self) -> str:

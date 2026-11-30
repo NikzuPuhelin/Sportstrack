@@ -21,6 +21,7 @@ from typing import Protocol
 import cv2
 import numpy as np
 
+from ..video import fourcc as fourcc_code
 from .devices import SourceSpec
 
 logger = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ class CvGrabber:
             # The FOURCC must be set before the size, or many UVC drivers fall back to YUYV
             # (uncompressed), which caps the frame rate and saturates the USB bus.
             if s.fourcc:
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*s.fourcc[:4].ljust(4)))
+                cap.set(cv2.CAP_PROP_FOURCC, fourcc_code(s.fourcc))
             if s.width and s.height:
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, s.width)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, s.height)

@@ -185,13 +185,10 @@ class MosaicVideoOverlay:
 
     def _write(self, path: str, img) -> None:
         if path not in self._writers:
+            from ..video import open_video_writer
+
             h, w = img.shape[:2]
-            vw = self._cv2.VideoWriter(
-                path, self._cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h)
-            )
-            if not vw.isOpened():
-                raise RuntimeError(f"cannot write {path}: OpenCV has no usable mp4v encoder")
-            self._writers[path] = vw
+            self._writers[path] = open_video_writer(path, self.fps, (w, h))
         self._writers[path].write(img)
 
     def write(self, frames, result: FrameResult, people_by_cam) -> None:

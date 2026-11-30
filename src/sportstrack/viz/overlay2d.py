@@ -25,6 +25,7 @@ from ..types import (
     PersonDetection2D,
     Player3D,
 )
+from ..video import open_video_writer
 from .palette import BALL_RGB, id_rgb, team_rgb
 
 Color = tuple[int, int, int]
@@ -466,10 +467,7 @@ class OverlayWriter:
         if cam_id not in self._writers:
             h, w = shape[:2]
             path = self.out_dir / f"overlay_{cam_id}.mp4"
-            vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
-            if not vw.isOpened():
-                raise RuntimeError(f"cannot write {path}: OpenCV has no usable mp4v encoder")
-            self._writers[cam_id] = vw
+            self._writers[cam_id] = open_video_writer(path, self.fps, (w, h))
         return self._writers[cam_id]
 
     def write(
