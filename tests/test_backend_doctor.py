@@ -11,6 +11,7 @@ from sportstrack import cli
 from sportstrack.backend import doctor, weights
 from sportstrack.backend.doctor import FAIL, OK, SKIP, WARN, Context, Report, run_checks
 from sportstrack.backend.paths import BackendSettings
+from sportstrack.gpu import GpuInfo, GpuReport
 
 GIB = 1 << 30
 
@@ -39,6 +40,7 @@ def good(tmp_path, **kw):
         "which": lambda name: f"/usr/bin/{name}",
         "disk_usage": lambda p: SimpleNamespace(free=100 * GIB),
         "cameras": lambda: [],
+        "gpus": lambda: GpuReport(problem="no GPU in this test"),
         "memory": lambda: 16 * GIB,
         "cpu_count": lambda: 8,
         "cpu_model": lambda: "Test CPU",
@@ -466,3 +468,90 @@ def test_the_doctor_command(tmp_path, monkeypatch, capsys):
         cli.main(["doctor", "--check", "python"]) == 2
     )  # a malformed variable is an error, said plainly
     assert "REPLAYMASTER_PORT" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------------------- NVIDIA GPUs
+
+
+def gpu_machine(
+    tmp_path,
+    name,
+    cc,
+    gb,
+    driver,
+    torch_cuda="12.8",
+    archs=("sm_75", "sm_80", "sm_86", "sm_90", "sm_120"),
+    available=True,
+):
+    g = GpuInfo(0, name, "GPU-0", int(gb * 1024), int(gb * 1000), cc, "nvidia-smi", driver)
+    torch = SimpleNamespace(
+        __version__="2.9.0", version=SimpleNamespace(cuda=torch_cuda),
+        cuda=SimpleNamespace(is_available=lambda: available, get_arch_list=lambda: list(archs)),
+    )  # fmt: skip
+    return good(
+        tmp_path, gpus=lambda: GpuReport([g], driver, (12, 8)), import_module=lambda n: torch
+    )
+
+
+def test_no_gpu_is_not_a_problem(tmp_path):
+    c = by_id(run(good(tmp_path), ["gpu"]))["gpu"]
+    assert c.status == SKIP and "run on the CPU" in c.summary and c.detail == "no GPU in this test"
+
+
+def test_a_gpu_that_pytorch_has_kernels_for_is_ready(tmp_path):
+    c = by_id(run(gpu_machine(tmp_path, "NVIDIA GeForce RTX 3060", (8, 6), 12, "570.1"), ["gpu"]))[
+        "gpu"
+    ]
+    assert (
+        c.status == OK
+        and "RTX 3060 (12 GB, Ampere sm_86)" in c.summary
+        and "PyTorch 2.9.0 has kernels for it" in c.summary
+    )
+    assert c.data["torch_build"] == "cu128" and c.data["gpus"][0]["sm"] == "sm_86"
+
+
+def test_a_gpu_the_installed_pytorch_has_no_kernels_for_is_a_warning_with_the_fix(tmp_path):
+    ctx = gpu_machine(
+        tmp_path,
+        "NVIDIA GeForce GTX 1080 Ti",
+        (6, 1),
+        11,
+        "580.9",
+        torch_cuda="13.0",
+        archs=("sm_75", "sm_80", "sm_90", "sm_120"),
+    )
+    c = by_id(run(ctx, ["gpu"]))["gpu"]
+    assert c.status == WARN and "no kernels for it" in c.summary and "GTX 1080 Ti" in c.summary
+    assert c.fix.endswith("/whl/cu126") and c.data["torch_build"] == "cu126"
+
+
+def test_a_cpu_only_pytorch_next_to_a_gpu_and_a_missing_pytorch_both_say_what_to_install(tmp_path):
+    cpu = by_id(
+        run(
+            gpu_machine(
+                tmp_path,
+                "NVIDIA GeForce RTX 4090",
+                (8, 9),
+                24,
+                "570.1",
+                torch_cuda=None,
+                archs=(),
+                available=False,
+            ),
+            ["gpu"],
+        )
+    )["gpu"]
+    assert cpu.status == WARN and "CPU-only" in cpu.summary and "cu128" in cpu.fix
+
+    def no_torch(name):
+        raise ImportError(name)
+
+    g = GpuInfo(0, "NVIDIA GeForce RTX 4090", "GPU-0", 24576, 24000, (8, 9), "nvidia-smi", "570.1")
+    missing = by_id(
+        run(good(tmp_path, gpus=lambda: GpuReport([g], "570.1"), import_module=no_torch), ["gpu"])
+    )["gpu"]
+    assert (
+        missing.status == WARN
+        and "PyTorch is not installed" in missing.summary
+        and "pip install torch" in missing.fix
+    )
