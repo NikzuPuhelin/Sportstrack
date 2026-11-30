@@ -5,7 +5,10 @@
 ``pack``     cut the tracking into model-length clips and write the control videos, prompts and manifest
 ``preview``  a replay straight from the tracking, without AI (also: what a pack's pictures look like)
 ``demo``     a pack from the simulated play - nothing to track first
-``run``      call your generator command once per clip of a pack and stitch the replay
+``run``      make the clips of a pack - with a model on an NVIDIA GPU of this machine (``--engine local``), a ComfyUI server
+            (``--engine comfyui``) or a command of your own (``--cmd``) - and stitch the replay
+``plan``     which video model fits this GPU, and how (precision, offloading, the picture size)
+``comfy-check``  is a ComfyUI workflow usable for a pack?
 ``verify``   did a generated video follow the tracking?
 """
 
@@ -16,7 +19,10 @@ import json
 import sys
 from pathlib import Path
 
+from .argtypes import positive_float, positive_int, size_arg
 from .captions import STYLES
+from .engines.base import EngineError
+from .engines.cli import add_engine_args, add_plan_parsers, fit_pack_to_gpu, make_engine
 from .pack import PackError, PackOptions, build_pack
 from .profiles import PROFILES, get_profile
 from .render import CONTROL_KINDS
@@ -25,35 +31,9 @@ from .scene import SceneError, best_windows, clean_scene, load_scene, score_wind
 from .sports import SPORTS
 from .videoio import VideoError
 
-
-def _size(text: str) -> tuple[int, int]:
-    try:
-        w, h = (int(v) for v in text.lower().split("x"))
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r}: expected WIDTHxHEIGHT, e.g. 832x480") from None
-    if w < 16 or h < 16:
-        raise argparse.ArgumentTypeError(f"{text!r}: the picture must be at least 16x16 pixels")
-    return w, h
-
-
-def _positive_int(text: str) -> int:
-    try:
-        value = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r}: expected a whole number") from None
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"{text!r}: must be at least 1")
-    return value
-
-
-def _positive_float(text: str) -> float:
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r}: expected a number") from None
-    if not value > 0:  # (also rejects nan)
-        raise argparse.ArgumentTypeError(f"{text!r}: must be greater than 0")
-    return value
+_size = size_arg
+_positive_int = positive_int
+_positive_float = positive_float
 
 
 def _xy(text: str) -> tuple[float, float]:
@@ -169,6 +149,16 @@ def _options(args: argparse.Namespace) -> PackOptions:
 
 
 def _cmd_pack(args: argparse.Namespace) -> int:
+    if args.for_gpu:
+        from .argtypes import capability_arg
+
+        try:
+            args.cc = capability_arg(args.cc) if args.cc else None
+            args.model, args.frames, args.size, note = fit_pack_to_gpu(args)
+        except (EngineError, argparse.ArgumentTypeError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(note)
     try:
         res = build_pack(args.log, args.out, _options(args), progress=print)
     except (PackError, SceneError, VideoError, OSError) as exc:
@@ -230,20 +220,42 @@ def _cmd_preview(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    if (args.cmd is None) == (args.engine is None):
+        print("error: give either --cmd 'COMMAND' or --engine local|comfyui", file=sys.stderr)
+        return 2
+    engine = None
     try:
+        if args.engine is not None:
+            engine = make_engine(args, progress=print)
+            if args.dry_run:
+                return _dry_run(engine, args)
         res = run_pack(
             args.pack,
             args.cmd,
+            engine=engine,
             out=args.out,
             resume=not args.force,
             badge=None if args.no_badge else args.badge,
             timeout_s=args.timeout,
             progress=print,
         )
-    except RunError as exc:
+    except (RunError, EngineError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"\nreplay: {res['output']}  ({res['frames']} frames, {res['seconds']:.1f} s)")
+    return 0
+
+
+def _dry_run(engine, args: argparse.Namespace) -> int:
+    if args.engine != "local":
+        print("--dry-run plans a model on a GPU of this machine: it goes with --engine local")
+        return 2
+    manifest = json.loads((Path(args.pack) / "manifest.json").read_text(encoding="utf-8"))
+    hw, fam, plan, control = engine.prepare(manifest)
+    print(f"{fam.title} with the {control} control on {hw.name}:\n  {plan.describe()}")
+    for line in (*plan.notes, *plan.warnings):
+        print(f"  note: {line}")
+    print("nothing was loaded (--dry-run)")
     return 0
 
 
@@ -433,6 +445,27 @@ def add_parsers(sub) -> None:
         help="tracking seconds per video second (0.5 = slow motion)",
     )
     pk.add_argument("--max-clips", type=_positive_int, help="stop after this many clips")
+    fit = pk.add_argument_group("fit the clips to a GPU")
+    fit.add_argument(
+        "--for-gpu",
+        action="store_true",
+        help="choose the model profile, --frames and --size that this machine's NVIDIA GPU can generate",
+    )
+    fit.add_argument(
+        "--family", default="auto", help="with --for-gpu: the model family (default auto)"
+    )
+    fit.add_argument(
+        "--gpu", type=_positive_int, help="with --for-gpu: the GPU (its index in nvidia-smi)"
+    )
+    fit.add_argument(
+        "--vram-gb",
+        type=_positive_float,
+        help="with --for-gpu: plan for a GPU you do not have: its memory in GB",
+    )
+    fit.add_argument("--cc", help="with --vram-gb: its compute capability, e.g. 8.6")
+    fit.add_argument(
+        "--ram-gb", type=_positive_float, help="with --for-gpu: main memory available, in GB"
+    )
     pk.add_argument(
         "--style", choices=sorted(STYLES), default="broadcast", help="the look the prompts ask for"
     )
@@ -501,8 +534,9 @@ def add_parsers(sub) -> None:
 
     ru = act.add_parser(
         "run",
-        help="call your generator command once per clip of a pack and stitch the replay",
-        description="The command gets the clip's files and numbers filled in ("
+        help="make the clips of a pack (--engine local | comfyui, or --cmd of your own) and stitch the replay",
+        description="--engine local runs a video model on an NVIDIA GPU of this machine, fitted to its memory; --engine comfyui runs a "
+        "workflow on a ComfyUI server; --cmd calls a command of your own once per clip. The command gets the clip's files and numbers filled in ("
         + " ".join("{" + k + "}" for k in KNOWN)
         + ") and must write the clip to {out}. It is split into arguments first and never run through a shell; "
         "a backslash at the end of a line continues the command.",
@@ -510,16 +544,25 @@ def add_parsers(sub) -> None:
     ru.add_argument("pack", type=Path)
     ru.add_argument(
         "--cmd",
-        required=True,
         help="the command, e.g. 'python gen.py --control {pose} --prompt-file {prompt_file} --out {out}'",
     )
+    ru.add_argument(
+        "--engine",
+        choices=("local", "comfyui"),
+        help="a model on this machine's NVIDIA GPU, or a ComfyUI server",
+    )
+    add_engine_args(ru)
     ru.add_argument("--out", help="the stitched video (default <pack>/replay_ai.mp4)")
     ru.add_argument(
         "--force",
         action="store_true",
         help="generate every clip again (default: keep the ones already there)",
     )
-    ru.add_argument("--timeout", type=_positive_float, help="seconds one clip may take")
+    ru.add_argument(
+        "--timeout",
+        type=_positive_float,
+        help="seconds one clip may take (--cmd, and ComfyUI's wait)",
+    )
     ru.add_argument("--badge", default=BADGE_TEXT, help="the label on the stitched video")
     ru.add_argument(
         "--no-badge",
@@ -527,6 +570,8 @@ def add_parsers(sub) -> None:
         help="no label (label it as AI-generated where you show it)",
     )
     ru.set_defaults(func=_cmd_run)
+
+    add_plan_parsers(act)
 
     ve = act.add_parser(
         "verify", help="did a generated video follow the tracking? (needs the detection stack)"

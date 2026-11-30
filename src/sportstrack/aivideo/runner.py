@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 from .. import __version__
+from .engines.base import ClipJob, Engine, EngineError
 from .pack import PROVENANCE
 from .videoio import VideoSink
 
@@ -218,8 +219,9 @@ def stitch(
 
 def run_pack(
     pack_dir: str | Path,
-    template: str,
+    template: str | None = None,
     *,
+    engine: Engine | None = None,
     out: str | Path | None = None,
     resume: bool = True,
     badge: str | None = BADGE_TEXT,
@@ -227,8 +229,13 @@ def run_pack(
     progress: Callable[[str], None] | None = None,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> dict[str, Any]:
-    """Call ``template`` once per clip of the pack and stitch the results into ``out`` (default
+    """Make every clip of the pack - by calling ``template`` (a command) once per clip, or with ``engine`` (a model on
+    this machine's GPU, or a ComfyUI server) - and stitch the results into ``out`` (default
     ``<pack>/replay_ai.mp4``).  ``resume``: clips already generated are kept."""
+    if (template is None) == (engine is None):
+        raise RunError(
+            "give either a command (--cmd) or an engine (--engine), not both and not neither"
+        )
     pack = Path(
         pack_dir
     ).resolve()  # the command runs inside the pack: its paths must not depend on where we are
@@ -243,69 +250,94 @@ def run_pack(
     fps = float(manifest["output"]["fps"])
     clips = manifest["clips"]
 
-    # check the command against the pack before spending time on a model
     first_png = pack / "clips" / clips[0]["name"] / "first_frame.png"
-    command_args(
-        template,
-        _values(
-            pack,
-            clips[0],
-            manifest,
-            gen / "gen_000.mp4",
-            first_png if first_png.is_file() else None,
-        ),
-    )
+    if template is not None:  # check the command against the pack before spending time on a model
+        command_args(
+            template,
+            _values(
+                pack,
+                clips[0],
+                manifest,
+                gen / "gen_000.mp4",
+                first_png if first_png.is_file() else None,
+            ),
+        )
+
+    def by_command(clip: dict[str, Any], values: dict[str, str], target: Path, log: Path) -> None:
+        assert template is not None
+        args = command_args(template, values)
+        say(f"{clip['name']}: running {shlex.join(args[:3])} ...")
+        try:
+            proc = runner(args, cwd=str(pack), capture_output=True, text=True, timeout=timeout_s)
+        except FileNotFoundError as exc:
+            raise RunError(f"cannot run {args[0]!r}: {exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RunError(
+                f"{clip['name']}: the command did not finish in {timeout_s:.0f} s"
+            ) from exc
+        log.write_text(
+            f"$ {shlex.join(args)}\n--- stdout\n{proc.stdout}\n--- stderr\n{proc.stderr}\n",
+            encoding="utf-8",
+        )
+        if not (proc.returncode == 0 and target.is_file() and target.stat().st_size > 0):
+            lines = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
+            why = (
+                f"failed (exit code {proc.returncode})"
+                if proc.returncode
+                else "ran but wrote no video to {out}"
+            )
+            raise RunError(
+                f"{clip['name']}: the command {why}"
+                + (f": {' | '.join(lines)}" if lines else "")
+                + f"  (full log: {log})"
+            )
+
+    def by_engine(clip: dict[str, Any], values: dict[str, str], target: Path, log: Path) -> None:
+        assert engine is not None
+        say(f"{clip['name']}: generating ...")
+        try:
+            engine.generate(ClipJob.from_values(values))
+        except EngineError as exc:
+            raise RunError(f"{clip['name']}: {exc}") from exc
+        log.write_text(f"engine: {engine.describe()}\n", encoding="utf-8")
+        if not (target.is_file() and target.stat().st_size > 0):
+            raise RunError(f"{clip['name']}: the engine wrote no video to {target}")
 
     results = []
-    prev_last: Path | None = first_png if first_png.is_file() else None
-    for clip in clips:
-        i = clip["index"]
-        target = gen / f"gen_{i:03d}.mp4"
-        log = gen / f"gen_{i:03d}.log"
-        if resume and target.is_file() and target.stat().st_size > 0:
-            say(f"{clip['name']}: already generated, keeping it")
-            ok = True
-        else:
-            values = _values(pack, clip, manifest, target, prev_last)
-            args = command_args(template, values)
-            say(f"{clip['name']}: running {shlex.join(args[:3])} ...")
-            t0 = time.time()
-            try:
-                proc = runner(
-                    args, cwd=str(pack), capture_output=True, text=True, timeout=timeout_s
-                )
-            except FileNotFoundError as exc:
-                raise RunError(f"cannot run {args[0]!r}: {exc}") from exc
-            except subprocess.TimeoutExpired as exc:
-                raise RunError(
-                    f"{clip['name']}: the command did not finish in {timeout_s:.0f} s"
-                ) from exc
-            log.write_text(
-                f"$ {shlex.join(args)}\n--- stdout\n{proc.stdout}\n--- stderr\n{proc.stderr}\n",
-                encoding="utf-8",
-            )
-            ok = proc.returncode == 0 and target.is_file() and target.stat().st_size > 0
-            if not ok:
-                lines = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
-                why = (
-                    f"failed (exit code {proc.returncode})"
-                    if proc.returncode
-                    else "ran but wrote no video to {out}"
-                )
-                raise RunError(
-                    f"{clip['name']}: the command {why}"
-                    + (f": {' | '.join(lines)}" if lines else "")
-                    + f"  (full log: {log})"
-                )
-            say(f"{clip['name']}: done in {time.time() - t0:.0f} s")
-        nxt = gen / f"last_{i:03d}.png"
-        prev_last = nxt if last_frame(target, nxt) else None
-        cap = cv2.VideoCapture(str(target))
-        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-        if n != clip["frames"]:
-            say(f"warning: {target.name} has {n} frames, the clip is {clip['frames']}")
-        results.append({"clip": clip["name"], "file": target.name, "frames": n, "ok": ok})
+    described = template
+    if engine is not None:
+        try:
+            engine.start(manifest)
+        except EngineError as exc:
+            raise RunError(str(exc)) from exc
+        described = engine.describe()
+        say(described)
+    try:
+        prev_last: Path | None = first_png if first_png.is_file() else None
+        for clip in clips:
+            i = clip["index"]
+            target = gen / f"gen_{i:03d}.mp4"
+            log = gen / f"gen_{i:03d}.log"
+            if resume and target.is_file() and target.stat().st_size > 0:
+                say(f"{clip['name']}: already generated, keeping it")
+                ok = True
+            else:
+                values = _values(pack, clip, manifest, target, prev_last)
+                t0 = time.time()
+                (by_engine if engine is not None else by_command)(clip, values, target, log)
+                ok = True
+                say(f"{clip['name']}: done in {time.time() - t0:.0f} s")
+            nxt = gen / f"last_{i:03d}.png"
+            prev_last = nxt if last_frame(target, nxt) else None
+            cap = cv2.VideoCapture(str(target))
+            n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            cap.release()
+            if n != clip["frames"]:
+                say(f"warning: {target.name} has {n} frames, the clip is {clip['frames']}")
+            results.append({"clip": clip["name"], "file": target.name, "frames": n, "ok": ok})
+    finally:
+        if engine is not None:
+            engine.close()
 
     final = Path(out).resolve() if out else pack / "replay_ai.mp4"
     info = stitch(
@@ -314,7 +346,7 @@ def run_pack(
         [c["valid_frames"] for c in clips],
         final, size, fps, badge=badge,  # type: ignore[arg-type]
     )  # fmt: skip
-    summary = {"output": str(final), **info, "clips": results, "command": template, "badge": badge}
+    summary = {"output": str(final), **info, "clips": results, "command": described, "badge": badge}
     (gen / "run.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     say(f"replay: {info['frames']} frames ({info['seconds']:.1f} s) -> {final}")
     return summary
