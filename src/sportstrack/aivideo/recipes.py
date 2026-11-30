@@ -179,7 +179,7 @@ and must write the clip to `{out}`:
 """
 
 
-def recipe_text(profile_name: str, manifest: dict[str, Any]) -> str:
+def recipe_text(profile_name: str) -> str:
     fam = FAMILY.get(profile_name, FAMILY["generic"])
     head = [f"# Recipe for the `{profile_name}` profile", "", GENERAL, fam, RUN_HINT]
     return "\n".join(head)

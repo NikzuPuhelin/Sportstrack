@@ -143,7 +143,7 @@ class TrackFuser:
         self._seed(leftover, updated, t, people_by_cam)
         self._maintain(updated, t, dt)
         self._assign_teams(t)
-        return self._output(t)
+        return self._output()
 
     # ------------------------------------------------------------------ association
     def _associate(
@@ -295,7 +295,7 @@ class TrackFuser:
             tri_res = self._triangulate(views)
             if tri_res is not None:
                 views, tri, conf, root = self._shed_foreign(views, *tri_res)
-                if len(views) >= 2 and self._plausible(tr, root, t):
+                if len(views) >= 2 and self._plausible(tr, root):
                     err = (
                         float(np.nanmean(tri.reproj_px))
                         if np.isfinite(tri.reproj_px).any()
@@ -328,7 +328,7 @@ class TrackFuser:
         dist = float(np.linalg.norm(cam_model.center - meas))
         sig_lat = max(0.06, cfg.track_mono_px * dist / float(cam_model.K[0, 0]))
         sig_dep = cfg.track_mono_noise_m * (0.7 + ground / 60.0)
-        if not self._plausible(tr, meas, t, axes=(u, w), sigma=sig_lat, sigma_along=sig_dep):
+        if not self._plausible(tr, meas, axes=(u, w), sigma=sig_lat, sigma_along=sig_dep):
             return False, {}
         R = np.zeros((3, 3))
         R[:2, :2] = sig_lat**2 * np.outer(u, u) + sig_dep**2 * np.outer(w, w)
@@ -364,7 +364,6 @@ class TrackFuser:
         self,
         tr: _Track,
         root: np.ndarray,
-        t: float,
         axes: tuple[np.ndarray, np.ndarray] | None = None,
         sigma: float | None = None,
         sigma_along: float | None = None,
@@ -841,7 +840,7 @@ class TrackFuser:
                 e = tr.embedding / max(float(np.linalg.norm(tr.embedding)), 1e-12)
                 tr.team = int(np.argmin(np.linalg.norm(self._team_centers - e, axis=1)))
 
-    def _output(self, t: float) -> list[Player3D]:
+    def _output(self) -> list[Player3D]:
         out: list[Player3D] = []
         for tr in self.tracks.values():
             if not tr.confirmed:

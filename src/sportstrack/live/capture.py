@@ -441,27 +441,6 @@ class LiveCapture:
         with self._lock:
             return dict(self._streams)
 
-    @classmethod
-    def from_sources(
-        cls,
-        sources: Mapping[str, SourceSpec],
-        settings: CaptureSettings | None = None,
-        latency_s: Mapping[str, float] | None = None,
-    ) -> LiveCapture:
-        settings = settings or CaptureSettings()
-        latency_s = latency_s or {}
-        return cls(
-            {
-                cid: CameraStream(
-                    cid,
-                    (lambda spec=spec: CvGrabber(spec, settings)),
-                    settings,
-                    latency_s=latency_s.get(cid, 0.0),
-                )
-                for cid, spec in sources.items()
-            }
-        )
-
     def start(self) -> None:
         with self._lock:
             self._started = True

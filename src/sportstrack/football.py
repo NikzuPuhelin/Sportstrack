@@ -20,7 +20,7 @@ offence.  Everything is deterministic for a given ``seed``.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import cv2
@@ -42,7 +42,6 @@ HALF_WIDTH = 26.67  # 53 1/3 yd / 2
 YARD = 0.9144
 
 TEAM_OFFENSE, TEAM_DEFENSE, TEAM_OFFICIAL = 0, 1, 2
-TEAM_NAMES = {TEAM_OFFENSE: "offense", TEAM_DEFENSE: "defense", TEAM_OFFICIAL: "officials"}
 TEAM_BGR = {TEAM_OFFENSE: (200, 120, 40), TEAM_DEFENSE: (60, 60, 210), TEAM_OFFICIAL: (40, 40, 40)}
 
 
@@ -736,21 +735,6 @@ class FootballScene:
             {a: float(sm[i, k]) for k, a in enumerate(self.actor_ids)} for i in range(self.n_frames)
         ]
 
-    def contact_pairs(
-        self, dist: float = 1.0, frame: int | None = None
-    ) -> list[tuple[int, int, int]]:
-        """(frame, actor, actor) triples within ``dist`` metres (for describing the play)."""
-        out = []
-        frames = range(self.n_frames) if frame is None else [frame]
-        for i in frames:
-            xy = self._xy[i]
-            d = np.linalg.norm(xy[:, None] - xy[None], axis=-1)
-            for a in range(len(xy)):
-                for b in range(a + 1, len(xy)):
-                    if d[a, b] < dist:
-                        out.append((i, self.actor_ids[a], self.actor_ids[b]))
-        return out
-
     # ------------------------------------------------------------------ occlusion
     def _cylinders(self, frame: int) -> tuple[np.ndarray, np.ndarray]:
         xy = self._xy[frame]
@@ -1124,8 +1108,3 @@ class FootballFrameSource:
 
     def close(self) -> None:
         pass
-
-
-def team_of_embedding_hint(scene: FootballScene) -> Mapping[int, int]:
-    """Which team each actor belongs to (ground truth, for scoring team assignment)."""
-    return dict(scene.team_of)
