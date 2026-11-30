@@ -82,7 +82,9 @@ def test_frame_rules():
     assert [wan.valid_frames(n) for n in (1, 5, 80, 81, 82)] == [True, True, False, True, False]
     assert wan.nearest_frames(80) == 77 and wan.nearest_frames(3) == 1
     assert ltx.valid_frames(121) and not ltx.valid_frames(120) and ltx.nearest_frames(100) == 97
-    assert ad.valid_frames(16) and not ad.valid_frames(17) and ad.nearest_frames(40) == 16
+    assert (
+        ad.valid_frames(16) and ad.valid_frames(17) and ad.nearest_frames(40) == 40
+    )  # longer clips: overlapping windows
     assert custom_profile(wan, frames=49).frames == 49
     with pytest.raises(ValueError, match="not valid"):
         custom_profile(wan, frames=50)

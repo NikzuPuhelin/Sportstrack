@@ -39,8 +39,12 @@ What
                       or a pip requirement.  Default: this checkout when the script is run from one,
                       otherwise GitHub's current `main` (see --ref)
   --ref REF           branch, tag or commit to install from GitHub (default: main)
-  --cpu | --gpu       PyTorch for CPUs only (a ~200 MB download) or the default build with CUDA (several GB).
+  --cpu | --gpu       PyTorch for CPUs only (a ~200 MB download) or the build with CUDA that has kernels for this
+                      machine's GPU (several GB; `sportstrack gpu` chooses it from the GPU and the driver: the
+                      default wheel has none for GTX 9xx / 10xx, Titan V and V100 cards).
                       Default: --gpu when `nvidia-smi` works, else --cpu
+  --video-models      also install what `sportstrack aivideo run --engine local` needs (diffusers, transformers,
+                      accelerate ...); the video models themselves are downloaded on first use (5-50 GB)
   --without-models    do not install the detection stack: the demo and replay of recordings still work
   --no-weights        do not download the model files now (`sportstrack models fetch` does it later;
                       the first tracking session would otherwise fetch what it needs)
@@ -283,6 +287,7 @@ install() {
   if [ "$WITH_MODELS" = 1 ]; then step "2. ReplayMaster and the detection stack"; else step "2. ReplayMaster"; fi
   local extras="" pip_source="$SOURCE"
   if [ "$WITH_MODELS" = 1 ]; then extras="models"; fi
+  if [ "$VIDEO_MODELS" = 1 ]; then extras="${extras:+$extras,}gpu"; fi
   if [ -d "$SOURCE" ] && [ -f "$SOURCE/pyproject.toml" ] && [ "$DRY_RUN" = 0 ]; then
     # pip builds in the folder it installs from: build from a copy, so that a checkout (perhaps yours, installed
     # with sudo) is not left with build folders that belong to root
@@ -291,6 +296,30 @@ install() {
     if [ -f "$SOURCE/README.md" ]; then cp "$SOURCE/README.md" "$STAGE/"; fi
     find "$STAGE" -name __pycache__ -type d -prune -exec rm -rf {} +
     pip_source="$STAGE"
+  fi
+  if [ "$WITH_MODELS" = 1 ] && [ "$TORCH" = gpu ] && [ "$(uname -s)" = Linux ]; then
+    step "2a. PyTorch for this machine's GPU"
+    if [ "$DRY_RUN" = 1 ]; then
+      note "(dry run) the build is chosen from the GPU and the driver: sportstrack gpu --torch-index"
+    else
+      local torch_index=""
+      # the package first: it knows which build has kernels for these GPUs
+      run "${pip[@]}" install --quiet --upgrade "$(spec_with_extras "$pip_source" "")"
+      if torch_index="$("$sc" gpu --torch-index 2>&1)"; then
+        case "$torch_index" in
+          */cpu) torch_index="" ;; # no GPU is visible (yet): keep the default build, which has CUDA
+        esac
+      else
+        warn "no PyTorch build is known for these GPUs: $torch_index"
+        torch_index=""
+      fi
+      if [ -n "$torch_index" ]; then
+        note "PyTorch from $torch_index (several GB: this takes a few minutes)"
+        run "${pip[@]}" install --quiet torch torchvision --index-url "$torch_index"
+      else
+        note "the default PyTorch build is installed (run: sportstrack gpu)"
+      fi
+    fi
   fi
   run "${pip[@]}" install --quiet --upgrade "$(spec_with_extras "$pip_source" "$extras")"
   if [ "$WITH_MODELS" = 1 ]; then
@@ -434,6 +463,7 @@ main() {
   REF="main"
   TORCH="auto"
   WITH_MODELS=1
+  VIDEO_MODELS=0
   FETCH_WEIGHTS=1
   WEIGHTS_FROM=""
   WITH_SERVICE=1
@@ -471,6 +501,7 @@ main() {
       --cpu) TORCH=cpu ;;
       --gpu) TORCH=gpu ;;
       --without-models) WITH_MODELS=0 ;;
+      --video-models) VIDEO_MODELS=1 ;;
       --no-weights) FETCH_WEIGHTS=0 ;;
       --weights-from) [ $# -ge 2 ] || die "--weights-from needs a folder or URL"; WEIGHTS_FROM="$2"; shift ;;
       --no-service) WITH_SERVICE=0 ;;

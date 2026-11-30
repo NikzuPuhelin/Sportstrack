@@ -45,7 +45,8 @@ Options (`./packaging/install.sh --help` has the same list):
 | `--system` / `--user` | for every user (root; the default as root) or for you only (the default otherwise) |
 | `--prefix DIR` | where the Python environment goes |
 | `--source SRC` | what to install: a checkout, a `.whl` / `.tar.gz`, a URL or a pip requirement (default: this checkout, else GitHub's `main`; `--ref` picks a branch or tag) |
-| `--cpu` / `--gpu` | PyTorch for CPUs only (~200 MB) or the default build with CUDA (several GB); default: `--gpu` if `nvidia-smi` works |
+| `--cpu` / `--gpu` | PyTorch for CPUs only (~200 MB) or the build with CUDA that has kernels for this machine's GPU (several GB; `sportstrack gpu` chooses it from the GPU and the driver - the default wheel has none for GTX 9xx / 10xx, Titan V and V100 cards: [NVIDIA GPUs](gpu.md)); default: `--gpu` if `nvidia-smi` works |
+| `--video-models` | also install what `sportstrack aivideo run --engine local` needs (diffusers, transformers ...; the video models download on first use, 5-50 GB) |
 | `--without-models` | no detection stack: the demo and replay of recordings still work; the service is ready without models |
 | `--no-weights` | do not download the model files now |
 | `--weights-from SRC` | take the model files from a folder or mirror (offline installs) |
@@ -207,7 +208,8 @@ line is `ok`, `warn`, `fail` or `skip`; a problem comes with the command that fi
 | `opencv` | video support (FFmpeg, V4L2) | missing, or `opencv-python` and `opencv-python-headless` installed together |
 | `models` | Ultralytics and PyTorch, and which device they would use | not installed (fail; a warning with `REPLAYMASTER_REQUIRE_MODELS=0`) |
 | `weights` | the model files the tracking is configured for | missing or damaged (checked against their checksums) |
-| `hardware` | CPU cores, RAM, GPU, bfloat16 units | little RAM (warning) |
+| `hardware` | CPU cores, RAM, bfloat16 units | little RAM (warning) |
+| `gpu` | NVIDIA GPUs, and whether the installed PyTorch has kernels for them | a GPU that PyTorch cannot use (CPU-only build, no kernels for this generation, a driver too old for the build): warning, with the pip command that fixes it; no GPU: skipped |
 | `cameras` | connected capture devices | one is connected but cannot be opened (permissions - with the fix) |
 | `ffmpeg` | the `ffmpeg` binary | missing (warning; optional: annotated clips of `track-video` stay MPEG-4 without it) |
 | `storage` | the sessions folder: writable, free space | not writable (fail), under 5 GiB free (warning), under 200 MiB (fail) |

@@ -26,6 +26,10 @@ tracking.jsonl ─► scene ─► view ─► control videos ─► your model 
 > and the model hubs and hosted services are not reachable from where this was built), so the per-model recipes and
 > default numbers below come from the models' public descriptions and may be out of date. They are starting points:
 > check each against the model card you use. Details in [what was verified](#what-was-verified-here-and-what-was-not).
+>
+> **Making the clips yourself.** `sportstrack aivideo run PACK --engine local` runs a video model on an NVIDIA GPU of this
+> machine, fitted to its memory (AnimateDiff + ControlNet, Wan 2.1 VACE), and `--engine comfyui` runs a workflow on a ComfyUI
+> server: [NVIDIA GPUs](gpu.md). That bridge is built and tested but has not been run on a GPU either.
 
 ## Try it in two minutes (no footage, no GPU, no model)
 
@@ -183,6 +187,15 @@ caption that states only what was measured (and no names) teaches the model what
 
 ## Running a generator over a pack
 
+Three ways to make the clips, all followed by the same chaining and stitching:
+
+* `--engine local` - a model of `diffusers` on this machine's NVIDIA GPU, planned to fit the card's memory, with a step-down on
+  out-of-memory (`sportstrack aivideo plan` shows the plan; `pack --for-gpu` makes clips the card can generate);
+* `--engine comfyui --workflow wf.json` - your own ComfyUI workflow, filled in per clip;
+* `--cmd '...'` - a command of your own, below.
+
+All of it, with the PyTorch build each GPU generation needs, is in [NVIDIA GPUs](gpu.md).
+
 `sportstrack aivideo run PACK --cmd '...'` calls your command once per clip, in order, and stitches the results.
 The command is split into arguments first (with `shlex`) and **never run through a shell**, so a prompt cannot inject
 anything; the placeholders are filled in afterwards:
@@ -319,7 +332,8 @@ tracking is cleaned and smoothed, the detector is another pass), the same footag
   result looks is untested. The clip geometry and control inputs of each family are from public descriptions;
 * training a control adapter or fine-tuning on a dataset made by `--dataset`;
 * the verifier on generated video (it was run on real footage and altered copies of it);
-* GPU use of anything (nothing here needs one).
+* GPU use of anything: the bridge to NVIDIA GPUs ([NVIDIA GPUs](gpu.md)) is built and tested with stand-ins, and no model
+  was loaded on a GPU.
 
 ## Reference
 
@@ -334,7 +348,11 @@ sportstrack aivideo pack    LOG --out DIR [--model M] [--frames N] [--fps F] [--
                             [--short-prompt] [--no-clean] [--no-ball] [--seed N] [--codec auto|h264|mp4v]
 sportstrack aivideo preview LOG --out FILE.mp4 [--kind proxy|pose|...] [--view V] [--size WxH] [--fps F] [--speed X] [--max-seconds S] [--badge TEXT | --no-badge] ...
 sportstrack aivideo demo    --out DIR [--model M] [--view V] [--duration S] [--clips N] [--log-out FILE]
-sportstrack aivideo run     PACK --cmd 'COMMAND' [--out FILE] [--force] [--timeout S] [--badge TEXT | --no-badge]
+sportstrack aivideo run     PACK (--cmd 'COMMAND' | --engine local | --engine comfyui --workflow FILE) [--out FILE] [--force]
+                            [--timeout S] [--badge TEXT | --no-badge]          (engine options: docs/gpu.md)
+sportstrack aivideo plan    [PACK] [--family F] [--frames N --size WxH] [--gpu N] [--vram-gb X --cc 8.6 --ram-gb Y] [--json]
+sportstrack aivideo comfy-check WORKFLOW [--server URL] [--offline] [--json]
+sportstrack aivideo pack    ... --for-gpu [--family F] [--vram-gb X --cc 8.6]       (clips of a size this GPU can generate)
 sportstrack aivideo verify  CLIP_DIR GENERATED.mp4 [--weights W] [--imgsz N] [--min-px PX] [--stride N] [--json]
 ```
 

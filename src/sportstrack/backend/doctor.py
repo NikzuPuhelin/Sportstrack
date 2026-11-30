@@ -182,6 +182,12 @@ def _installed_version(name: str) -> str | None:
         return None
 
 
+def _gpu_report() -> Any:
+    from ..gpu import detect_gpus
+
+    return detect_gpus(ram_bytes=_meminfo())
+
+
 def _list_cameras() -> list[Any]:
     from ..live.devices import list_capture_devices
 
@@ -205,6 +211,7 @@ class Context:
     which: Callable[[str], str | None] = shutil.which
     disk_usage: Callable[[Path], Any] = shutil.disk_usage
     cameras: Callable[[], list[Any]] = _list_cameras
+    gpus: Callable[[], Any] = _gpu_report  # the NVIDIA GPUs (a sportstrack.gpu.GpuReport)
     memory: Callable[[], int | None] = _meminfo
     cpu_count: Callable[[], int | None] = os.cpu_count
     cpu_model: Callable[[], str] = _cpu_model
@@ -461,6 +468,49 @@ def check_hardware(ctx: Context) -> Check:
     return Check("hardware", "Hardware", OK, ", ".join(parts), detail=note, data=data)
 
 
+def check_gpu(ctx: Context) -> Check:
+    """NVIDIA GPUs: are there any, and does the installed PyTorch have kernels for them?"""
+    from ..gpu import advise, check_installed
+
+    report = ctx.gpus()
+    if not report.gpus:
+        return Check(
+            "gpu", "GPU", SKIP, "no NVIDIA GPU: tracking and video generation run on the CPU",
+            detail=report.problem, data={"gpus": []},
+        )  # fmt: skip
+    system = ctx.system()
+    names = (
+        "; ".join(
+            f"{g.name} ({'?' if g.memory_gb is None else f'{g.memory_gb:.0f}'} GB"
+            + (f", {g.arch.name} {g.arch.sm}" if g.arch else "")
+            + ")"
+            for g in report.visible
+        )
+        or "all hidden by CUDA_VISIBLE_DEVICES"
+    )
+    advice = advise(report, system=system)
+    try:
+        torch = ctx.import_module("torch")
+    except Exception:
+        torch = None
+    findings = check_installed(report, torch, system=system)
+    data: dict[str, Any] = {
+        "gpus": [g.to_dict() for g in report.gpus],
+        "driver": report.driver,
+        "torch_build": advice.tag,
+        "findings": [f.to_dict() for f in findings],
+    }
+    problems = [f for f in findings if f.level in ("error", "warn")]
+    if problems:
+        worst = next((f for f in problems if f.level == "error"), problems[0])
+        return Check(
+            "gpu", "GPU", WARN, f"{names}: {worst.message}",
+            detail="; ".join(f.message for f in problems[1:]), fix=worst.fix or (advice.pip if advice.ok else ""), data=data,
+        )  # fmt: skip
+    ver = getattr(torch, "__version__", "?")
+    return Check("gpu", "GPU", OK, f"{names}: PyTorch {ver} has kernels for it", data=data)
+
+
 def check_cameras(ctx: Context) -> Check:
     if ctx.system() != "Linux":
         return Check("cameras", "Cameras", SKIP, "cameras are read through Linux (V4L2)")
@@ -635,6 +685,7 @@ CHECKS: dict[str, Callable[[Context], Check]] = {
     "models": check_models,
     "weights": check_weights,
     "hardware": check_hardware,
+    "gpu": check_gpu,
     "cameras": check_cameras,
     "ffmpeg": check_ffmpeg,
     "storage": check_storage,

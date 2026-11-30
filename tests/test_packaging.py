@@ -125,6 +125,23 @@ def test_a_dry_run_shows_the_plan_and_changes_nothing(home):
 
 
 @needs_bash
+@pytest.mark.skipif(sys.platform != "linux", reason="the PyTorch build is chosen on Linux")
+def test_a_gpu_install_lets_sportstrack_choose_the_pytorch_build_and_can_add_the_video_models(home):
+    result = run_script(
+        INSTALL, "--dry-run", "--user", "--prefix", str(home / "venv"), "--gpu", "--video-models", home=home,
+        env={"REPLAYMASTER_ASSUME_SYSTEMD": "1"},
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    plan = result.stdout.replace("\\", "")
+    assert "PyTorch for this machine's GPU" in plan and "sportstrack gpu --torch-index" in plan
+    assert (
+        f"{ROOT}[models,gpu]" in plan and "whl/cpu" not in plan
+    )  # (the build is chosen later, from the GPU: not the CPU one)
+    help_text = run_script(INSTALL, "--help", home=home).stdout
+    assert "--video-models" in help_text and "kernels for this" in help_text
+
+
+@needs_bash
 def test_a_dry_run_of_a_system_install_shows_where_it_would_go(home):
     result = run_script(
         INSTALL, "--dry-run", "--system", "--listen", "0.0.0.0", "--without-models", home=home,
@@ -237,6 +254,7 @@ def test_a_user_install_does_everything_in_order(home, tmp_path, stand_ins):
     result = run_script(
         INSTALL, "--user", "--prefix", str(prefix), "--listen", "0.0.0.0", "--port", "9000",
         "--sessions", str(tmp_path / "sessions"), "--autostart", "--weights-from", "/mnt/models",
+        "--cpu",  # (without it a machine with an NVIDIA GPU would install the CUDA build: the test must not depend on the machine)
         home=home, env=env,
     )  # fmt: skip
     assert result.returncode == 0, result.stdout + result.stderr

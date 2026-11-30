@@ -122,10 +122,11 @@ PROFILES: dict[str, Profile] = {
             "paint it. Check the licence for your region before use.",
         ),
         Profile(
-            "animatediff-sd15", "AnimateDiff + ControlNet (Stable Diffusion 1.5)", 8.0, 16, "fixed",
+            "animatediff-sd15", "AnimateDiff + ControlNet (Stable Diffusion 1.5)", 8.0, 16, "any",
             ((768, 512), (512, 512)), 8, ("pose", "depth", "boxes"), 4,
-            "16-frame windows at 8 fps with the OpenPose / depth ControlNets of SD 1.5; long replays are made of "
-            "overlapping windows (the context-sliding of the wrappers). Small pictures: crop to a few players.",
+            "16-frame windows at 8 fps with the OpenPose / depth ControlNets of SD 1.5; a longer clip is made of "
+            "overlapping windows (FreeNoise in diffusers, the context windows of the ComfyUI wrappers), so any length "
+            "is valid. Small pictures: crop to a few players.",
         ),
         Profile(
             "restyle", "Hosted video-to-video restyle tools", 24.0, 121, "any", ((1280, 720),), 2,

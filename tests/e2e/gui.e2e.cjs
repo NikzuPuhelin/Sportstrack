@@ -6,7 +6,15 @@ const fs = require("node:fs");
 
 const BASE = process.argv[2];
 const readWorld = () => JSON.parse(fs.readFileSync(JSON.parse(process.argv[3] || "{}").world, "utf8"));
-const changeWorld = (fn) => { const w = readWorld(); fn(w); fs.writeFileSync(JSON.parse(process.argv[3] || "{}").world, JSON.stringify(w)); };
+const changeWorld = (fn) => {
+  const w = readWorld(); fn(w);
+  const file = JSON.parse(process.argv[3] || "{}").world;
+  // The server reads this file from its own threads while the page runs: replace it in one step, so that it is
+  // never seen empty or half-written (writeFileSync truncates first - that was a race that made a scan of the
+  // "connected cameras" fail now and then and the Start dialog list none).
+  fs.writeFileSync(file + ".tmp", JSON.stringify(w));
+  fs.renameSync(file + ".tmp", file);
+};
 const FIX = JSON.parse(process.argv[3] || "{}");
 const SHOTS = process.argv[4] || "";
 const results = [];
