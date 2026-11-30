@@ -1,4 +1,173 @@
-# sportstrack
+# ReplayMaster
+
+Tracks players and equipment from several cameras or from a video file, and gives you per-athlete 3D skeletons with
+persistent IDs, speeds, events and the ball - in a web interface, as files, and as input for AI video models.
+The Python package and the command are called **`sportstrack`**. [What it does, and how well it works](#what-it-does).
+
+## Install
+
+**You need:** Linux (the main platform; [macOS and Windows](#other-systems) below), **Python 3.10 or newer** (the tests run on
+3.10 - 3.13), `git`, and an internet connection for the install. **Optional:** an NVIDIA GPU (much faster tracking; needed
+to generate AI video on this machine), USB or network cameras, `ffmpeg`.
+
+Other ways: [Docker](#docker) - [by hand with pip](#by-hand-with-pip).
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/NikzuPuhelin/ReplayMaster.git
+cd ReplayMaster
+```
+
+If the repository is private, git asks for your GitHub user name and a
+[personal access token](https://github.com/settings/tokens) as the password - or clone over SSH:
+`git@github.com:NikzuPuhelin/ReplayMaster.git`.
+
+### 2. Run the installer
+
+```bash
+./packaging/install.sh            # for you only: no root needed, a service that starts when you log in
+sudo ./packaging/install.sh       # or for every user: a service that starts at boot
+```
+
+It takes a few minutes (PyTorch is the big download) and sets up, in this order: a Python environment of its own
+(nothing is installed into your system Python), ReplayMaster with the detection stack, the `sportstrack` command on your
+`PATH`, a systemd service, the model files (about 72 MB, each one checked against a checksum) and a readiness check. Then it
+starts the service and prints the address to open. With an NVIDIA GPU it installs the CUDA build of PyTorch that has
+kernels for that GPU ([details](#nvidia-gpu)), otherwise the small CPU build (a few hundred MB). **Running it again is
+how you update**: it keeps your settings.
+
+Python or its `venv` module missing? Debian / Ubuntu: `sudo apt-get install -y python3 python3-venv` - Fedora / RHEL:
+`sudo dnf install -y python3` - macOS: `brew install python@3.12`.
+
+### 3. Check it and open it
+
+```bash
+sportstrack doctor                 # is this machine ready? every problem comes with the command that fixes it
+sportstrack demo --out out/demo    # the whole pipeline on a synthetic scene: no camera, video or models needed
+```
+
+Open **http://localhost:8765** in a browser: the interface (Live, Sessions, Replay, Sources, Settings). No camera yet?
+*Start tracking -> Demo -> Football play* runs a simulated play.
+
+* **On a server?** Reach it with `ssh -L 8765:localhost:8765 you@the-server` and open the same address on your computer -
+  or install with `--listen 0.0.0.0` ([options](#installer-options)): it then needs an access token (the installer makes
+  it and prints a link) and speaks plain HTTP, so keep it on a trusted network, never straight on the internet
+  ([security](docs/backend.md#security)).
+* **`sportstrack: command not found`?** A user install puts the command in `~/.local/bin`: log in again (Debian / Ubuntu
+  add that folder to your `PATH` at login), or add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile, or run
+  `~/.local/share/replaymaster/venv/bin/sportstrack`.
+
+### Installer options
+
+Add them to the installer command (`./packaging/install.sh --help` lists all of them). The service options (`--listen`,
+`--port`, `--sessions`, `--autostart`) are written to the settings file the first time and kept on later runs: to change
+them afterwards edit that file (`~/.config/replaymaster/replaymaster.env`; system install:
+`/etc/replaymaster/replaymaster.env`) and restart the service (`systemctl --user restart replaymaster`; system install:
+`sudo systemctl restart replaymaster`).
+
+| You want | Add |
+|---|---|
+| to see what it would do, changing nothing | `--dry-run` |
+| the CUDA build of PyTorch for your NVIDIA GPU (the default when `nvidia-smi` works) | `--gpu` |
+| the small CPU build of PyTorch (the default when there is no NVIDIA GPU) | `--cpu` |
+| to generate AI video on your GPU | `--video-models` (adds `diffusers` and friends; the video models download on first use, 5 - 50 GB) |
+| the interface reachable from other computers | `--listen 0.0.0.0` (needs a token: made for you), and `--port N` for another port than 8765 |
+| every connected camera and stream tracked by itself | `--autostart` |
+| the recordings and tracking files ("sessions") somewhere else | `--sessions /big/disk/sessions` (default: `~/.local/share/replaymaster/sessions`; system install: `/var/lib/replaymaster/sessions`) |
+| the command only, no service | `--no-service` |
+| no detection models (the demo and replaying recordings still work) | `--without-models` |
+| the model files from a folder or a mirror (no direct download) | `--weights-from /folder-or-https-mirror` |
+
+### Docker
+
+On a machine with Docker; nothing is installed on the host.
+
+```bash
+docker compose up -d --build        # builds the image (CPU PyTorch, model files included) and starts it
+docker compose ps                   # "healthy" = ready
+docker compose exec replaymaster sportstrack token --url --link-host localhost    # the link to open
+docker compose down                 # stop
+```
+
+Port, network access, USB cameras and an NVIDIA GPU are settings in a `.env` file next to `docker-compose.yml`:
+[docs/backend.md](docs/backend.md#docker).
+
+### By hand with pip
+
+For your own Python environment, for development, or where the installer does not run:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install .                      # ReplayMaster and its core dependencies (to develop: pip install -e ".[dev]")
+sportstrack gpu --install          # prints the pip command for the PyTorch build that suits this machine: run it
+pip install ".[models]"            # the detection models (Ultralytics, SAHI): needed for real footage and live tracking
+sportstrack models fetch           # the model files, about 72 MB, each one checked against a checksum
+sportstrack doctor                 # what is still missing, with the fix
+sportstrack gui                    # opens http://localhost:8765  (no browser: sportstrack serve)
+```
+
+Other extras: `[viz]` (Rerun 3D viewer), `[gpu]` (AI video models: [docs/gpu.md](docs/gpu.md)), `[dev]` (pytest, ruff).
+Without `[models]` the demo and the replay of recordings work, tracking real footage does not.
+
+### NVIDIA GPU
+
+```bash
+sportstrack gpu                    # your GPUs, their generation, and whether the installed PyTorch can use them
+sportstrack gpu --install          # the pip command for the PyTorch build that has kernels for them
+```
+
+Install PyTorch with *that* command, not a plain `pip install torch`: the default PyPI wheel is built for CUDA 13 and has
+no kernels for GTX 9xx / 10xx, Titan V or V100 cards, and RTX 50-series cards need CUDA 12.8 or newer - and the failure
+comes only at the first GPU operation (`no kernel image is available`). The installer does this for you. To generate **AI
+video** on your GPU add `--video-models` to the installer (or `pip install ".[gpu]"` after PyTorch), then follow
+[docs/gpu.md](docs/gpu.md): which model fits which card, ComfyUI, Docker, WSL2.
+
+### Cameras (Linux)
+
+USB cameras need access to `/dev/video*`: `sudo usermod -aG video $USER`, then log in again (the system service already
+runs in the `video` group). `sportstrack devices --probe` lists what Linux sees; `sportstrack doctor` names a camera that is
+connected but cannot be opened, with the fix. Network cameras (`rtsp://` ...) and video files need nothing: add them in
+the interface (Sources). `ffmpeg` is optional: without it the annotated clips of `track-video` stay MPEG-4.
+
+### Other systems
+
+* **macOS** - the installer sets up the command and the model files and stops there (no systemd): start the interface with
+  `sportstrack gui`. Capture from USB cameras (V4L2) is Linux-only. Not tested here.
+* **Windows** - use WSL2 (Ubuntu) and follow the Linux steps, or Docker Desktop. Native Windows is not tested.
+
+### Update and uninstall
+
+Use `sudo` for each of these if you installed for every user:
+
+```bash
+git pull && ./packaging/install.sh            # update; your settings are kept
+./packaging/install.sh --uninstall            # removes the service and the Python environment; your sessions are never deleted
+./packaging/install.sh --uninstall --purge    # ... and the settings, the access token, the models and the cache
+```
+
+### If something goes wrong
+
+`sportstrack doctor` checks the machine and gives the fix for every problem. Then:
+
+| Symptom | What to do |
+|---|---|
+| `sportstrack: command not found` | add `~/.local/bin` to your `PATH` (step 3) |
+| the interface does not open | `systemctl --user status replaymaster` and `journalctl --user -u replaymaster -n 50` (system install: the same without `--user`) |
+| a user service is not running after a reboot | `loginctl enable-linger $USER` |
+| "address already in use" | another program has port 8765: stop it, or set `REPLAYMASTER_PORT=8800` in the settings file and restart the service (on a first install `--port 8800` does it) |
+| the model files cannot be downloaded | copy them from another machine: `sportstrack models fetch --from /folder/with/the/files` |
+| `ImportError: libGL.so.1` | `pip uninstall -y opencv-python opencv-python-headless && pip install opencv-python-headless` (the installer does this itself) |
+| no camera, or "permission denied" | the `video` group, above |
+
+Settings, security, health checks (`/healthz` and `/readyz`, for service managers, Docker and Kubernetes), offline installs
+and more: **[docs/backend.md](docs/backend.md)**.
+
+**Next:** [the interface](#graphical-interface) - [track a video file](#tracking-a-video-file-people-and-the-ball-every-frame) -
+[live cameras](#live-capture-linux) - [AI replays](#ai-replays-tracking-data-for-video-generating-models) -
+[what was verified, and what was not](#verification-status--read-this-before-trusting-numbers).
+
+## What it does
 
 Multi-camera 3D motion and equipment tracking — a working skeleton of the
 **Sports AI Motion & Equipment Tracking MVP Specification**.
@@ -19,22 +188,6 @@ Multi-camera video (30-60 FPS)
   ▼ Stage 5  kinematics/    joint angles, angular & linear velocity, possession / strike / release events
      export/  viz/          JSON + CSV, 2D reprojection overlays, Rerun 3D viewport
 ```
-
-## Install the backend (a machine that tracks)
-
-```bash
-sudo ./packaging/install.sh          # a service started at boot, its own Python environment, the models, a check
-./packaging/install.sh               # the same for you only, without root (started when you log in)
-docker compose up -d --build         # or a container: docker-compose.yml
-sportstrack doctor                   # is this machine ready, and how to fix what is not
-```
-
-One command installs the tracking engine, the detection models (downloaded and checked against checksums), a
-`sportstrack` command and a systemd service; `--listen 0.0.0.0` puts it on the network behind an access token,
-`--autostart` makes it track every connected camera and stream by itself, `--dry-run` shows what it would do.
-`/healthz` and `/readyz` tell a service manager, Docker or Kubernetes whether it is alive and whether it can do its
-job. Everything - options, settings, health checks, security, offline installs, troubleshooting - is in
-**[docs/backend.md](docs/backend.md)**.
 
 ## Quickstart (development)
 

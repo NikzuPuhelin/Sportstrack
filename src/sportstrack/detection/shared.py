@@ -38,11 +38,10 @@ import numpy as np
 
 from ..backend.weights import resolve_weights
 from ..config import EquipmentConfig, PoseConfig
-from ..skeleton import NUM_KEYPOINTS
 from ..types import CameraFrame, EquipmentDetection2D, PersonDetection2D
 from .device import resolve_device
 from .equipment import parse_detect_results
-from .pose import _to_numpy
+from .pose import keypoints_with_conf
 from .runtime import (
     choose_precision,
     group_by_shape,
@@ -382,13 +381,7 @@ def assemble_people(
     if len(tracks) == 0 or kps is None:
         return []
     tracks = np.atleast_2d(np.asarray(tracks, dtype=float))
-    xy = _to_numpy(kps.xy).reshape(-1, NUM_KEYPOINTS, 2)
-    conf = (
-        np.ones(xy.shape[:2])
-        if getattr(kps, "conf", None) is None
-        else _to_numpy(kps.conf).reshape(-1, NUM_KEYPOINTS)
-    )
-    conf = np.where(conf >= keypoint_conf_min, conf, 0.0)
+    keypoints = keypoints_with_conf(kps, keypoint_conf_min)
     out = []
     for row in tracks:
         i = int(row[-1])  # which detection this track follows
@@ -398,7 +391,7 @@ def assemble_people(
                 local_track_id=int(row[4]),
                 bbox_xyxy=row[:4].copy(),
                 score=float(row[5]),
-                keypoints=np.concatenate([xy[i], conf[i][:, None]], axis=1),
+                keypoints=keypoints[i].copy(),
             )
         )
     return out

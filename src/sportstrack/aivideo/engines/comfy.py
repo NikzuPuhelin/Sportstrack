@@ -61,6 +61,10 @@ class ComfyClient:
         token: str | None = None,
         timeout: float = 30.0,
     ) -> None:
+        if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
+            raise ComfyError(
+                f"{base_url!r} is not an http:// or https:// address of a ComfyUI server"
+            )
         self.base = base_url.rstrip("/")
         self.timeout = timeout
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}

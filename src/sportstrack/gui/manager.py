@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -356,7 +357,7 @@ class SessionManager:
 
 
 def _num(v: float) -> float | None:
-    return None if v != v or v in (float("inf"), float("-inf")) else round(float(v), 3)
+    return round(float(v), 3) if math.isfinite(v) else None
 
 
 def _player_status(p) -> dict[str, Any]:

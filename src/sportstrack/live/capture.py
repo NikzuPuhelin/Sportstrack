@@ -21,6 +21,7 @@ from typing import Protocol
 import cv2
 import numpy as np
 
+from ..video import fourcc as fourcc_code
 from .devices import SourceSpec
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,11 @@ class CaptureSettings:
     # the stream is *finished*.  Meant for file sources tracked for their data, not as a stand-in camera.
     lossless: bool = False
     open_timeout_s: float = 8.0  # network streams: a host that does not answer must not hang us
+
+    @classmethod
+    def as_delivered(cls) -> CaptureSettings:
+        """No requested size, rate or codec: the source as it comes (for a probe or a still picture)."""
+        return cls(width=0, height=0, fps=0, fourcc="")
 
 
 class FrameGrabber(Protocol):
@@ -112,7 +118,7 @@ class CvGrabber:
             # The FOURCC must be set before the size, or many UVC drivers fall back to YUYV
             # (uncompressed), which caps the frame rate and saturates the USB bus.
             if s.fourcc:
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*s.fourcc[:4].ljust(4)))
+                cap.set(cv2.CAP_PROP_FOURCC, fourcc_code(s.fourcc))
             if s.width and s.height:
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, s.width)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, s.height)
@@ -434,27 +440,6 @@ class LiveCapture:
         """The cameras right now (a copy: adding / removing never disturbs a loop over it)."""
         with self._lock:
             return dict(self._streams)
-
-    @classmethod
-    def from_sources(
-        cls,
-        sources: Mapping[str, SourceSpec],
-        settings: CaptureSettings | None = None,
-        latency_s: Mapping[str, float] | None = None,
-    ) -> LiveCapture:
-        settings = settings or CaptureSettings()
-        latency_s = latency_s or {}
-        return cls(
-            {
-                cid: CameraStream(
-                    cid,
-                    (lambda spec=spec: CvGrabber(spec, settings)),
-                    settings,
-                    latency_s=latency_s.get(cid, 0.0),
-                )
-                for cid, spec in sources.items()
-            }
-        )
 
     def start(self) -> None:
         with self._lock:

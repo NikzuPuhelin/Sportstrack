@@ -17,7 +17,6 @@ model's frame count, frame rate and size, so it can be handed to the model as it
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import logging
 from collections.abc import Callable
@@ -30,6 +29,7 @@ import cv2
 import numpy as np
 
 from .. import __version__
+from ..backend.weights import sha256_file
 from .appearance import apply_appearance
 from .captions import NEGATIVE, Caption, describe
 from .profiles import ClipPlan, Profile, custom_profile, get_profile, plan_clips
@@ -104,15 +104,6 @@ class PackResult:
     out_dir: Path
     manifest: dict[str, Any]
     clips: list[dict[str, Any]]
-
-
-def _sha256(path: Path) -> str:
-    """The checksum of the whole file (read in pieces: a tracking log can be hundreds of megabytes)."""
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for piece in iter(lambda: fh.read(1 << 20), b""):
-            h.update(piece)
-    return h.hexdigest()
 
 
 # ----------------------------------------------------------------------------- choosing controls
@@ -271,7 +262,6 @@ def _first_frame_assets(
     size: tuple[int, int],
     source_clip: bool,
     codec: str,
-    comment: str,
     fps: float,
 ) -> dict[str, str]:
     """From the footage: the first frame of the clip as the view shows it (for image-to-video and references)
@@ -416,7 +406,6 @@ def _write_clip(
                 size,
                 opts.source_clips,
                 opts.codec,
-                comment,
                 profile.fps,
             )
         )
@@ -664,7 +653,7 @@ def build_pack(
             "synthetic": True,
             "note": PROVENANCE + ". Anything a video model makes from it is AI-generated: label it as such.",
             "tracking_log": scene.source.get("log"),
-            "tracking_log_sha256": _sha256(source_log) if source_log and source_log.is_file() else None,
+            "tracking_log_sha256": sha256_file(source_log) if source_log and source_log.is_file() else None,
             "footage": None if video is None else {"file": video.path.name, "fps": video.fps, "size": list(video.size)},
         },
         "model": profile.to_dict(),
@@ -677,7 +666,7 @@ def build_pack(
     }  # fmt: skip
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (out / "README.md").write_text(readme_text(manifest), encoding="utf-8")
-    (out / "RECIPE.md").write_text(recipe_text(profile.name, manifest), encoding="utf-8")
+    (out / "RECIPE.md").write_text(recipe_text(profile.name), encoding="utf-8")
     return PackResult(out, manifest, clips)
 
 

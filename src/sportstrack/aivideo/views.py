@@ -384,7 +384,8 @@ class FollowView(View):
         return self
 
     def _params(self, t: float) -> tuple[float, float, float]:
-        assert self._path is not None and self._times is not None, "call prepare() first"
+        if self._path is None or self._times is None:
+            raise RuntimeError("call prepare() first")
         cx = float(np.interp(t, self._times, self._path[:, 0]))
         cy = float(np.interp(t, self._times, self._path[:, 1]))
         hh = float(np.interp(t, self._times, self._path[:, 2]))
@@ -514,7 +515,8 @@ class OrbitPath(CameraPath):
         self._t0 = scene.t_start
 
     def camera_at(self, t: float, size: Size) -> CameraModel:
-        assert self._track is not None, "call prepare() first"
+        if self._track is None:
+            raise RuntimeError("call prepare() first")
         tgt = self._track.at(t)
         az = math.radians(self.azimuth0 + self.dps * (t - self._t0))
         el = math.radians(self.elevation)
@@ -544,7 +546,8 @@ class ChasePath(CameraPath):
         self._track = TargetTrack(scene, self.target, self.smooth_s)
 
     def camera_at(self, t: float, size: Size) -> CameraModel:
-        assert self._track is not None, "call prepare() first"
+        if self._track is None:
+            raise RuntimeError("call prepare() first")
         tgt = self._track.at(t)
         return camera_from_pose(
             tgt + self.offset, tgt + np.array([0.0, 0.0, self.aim_height]), size, self.fov
@@ -566,7 +569,8 @@ class StaticPath(CameraPath):
         self._cam = scene.cameras[self.camera_id]
 
     def camera_at(self, t: float, size: Size) -> CameraModel:
-        assert self._cam is not None, "call prepare() first"
+        if self._cam is None:
+            raise RuntimeError("call prepare() first")
         c = self._cam
         sx, sy = size[0] / c.image_size[0], size[1] / c.image_size[1]
         return _affine_camera(c, sx, sy, 0.0, 0.0, size)  # type: ignore[return-value]

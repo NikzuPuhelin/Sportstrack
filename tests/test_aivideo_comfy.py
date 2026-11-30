@@ -596,3 +596,10 @@ def test_a_pack_is_made_by_a_comfyui_server_and_stitched(comfy, tmp_path):
             badge=None,
             resume=False,
         )
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://host/", "127.0.0.1:8188", ""])
+def test_the_client_only_talks_to_an_http_server(url):
+    with pytest.raises(ComfyError, match="http:// or https://"):
+        ComfyClient(url)
+    assert ComfyClient("https://comfy.example:8443").base == "https://comfy.example:8443"

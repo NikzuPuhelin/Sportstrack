@@ -236,9 +236,7 @@ def _cmd_devices(args: argparse.Namespace) -> int:
     for d in devices:
         status = d.error or ("capture" if d.can_capture else "not a capture node")
         if args.probe and d.can_capture:
-            r = probe_source(
-                SourceSpec(d.path, True), CaptureSettings(width=0, height=0, fps=0, fourcc="")
-            )
+            r = probe_source(SourceSpec(d.path, True), CaptureSettings.as_delivered())
             status = (
                 f"OK {r.size[0]}x{r.size[1]} @ {r.fps_measured:.1f} fps"
                 if r.ok

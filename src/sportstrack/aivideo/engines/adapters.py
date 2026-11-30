@@ -127,9 +127,7 @@ def to_uint8(frames: Any) -> list[np.ndarray]:
     return [np.ascontiguousarray(f) for f in arr]
 
 
-def apply_memory_plan(
-    pipe: Any, plan: Plan, rt: TorchRuntime, main_attr: str, *, text_stays_out: bool = False
-) -> None:
+def apply_memory_plan(pipe: Any, plan: Plan, rt: TorchRuntime, main_attr: str) -> None:
     """Put the pipeline on the GPU the way ``plan`` says: 8-bit weights, tiled decoding, and where the weights live."""
     torch = rt.torch
     main = getattr(pipe, main_attr)

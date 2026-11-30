@@ -16,6 +16,7 @@ suspects, on a clip with players in contact, is a result worth believing, and on
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations, pairwise
@@ -257,7 +258,7 @@ def diagnose(
 
 
 def _round(v: float | None, nd: int = 4) -> float | None:
-    return None if v is None or v != v else round(v, nd)
+    return None if v is None or math.isnan(v) else round(v, nd)
 
 
 def format_diagnosis(d: Diagnosis, *, title: str = "tracks", limit: int = 12) -> str:

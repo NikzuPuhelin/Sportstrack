@@ -16,7 +16,6 @@ detections into a track, and writes everything down so it can be used later:
 
 from __future__ import annotations
 
-import hashlib
 import importlib.metadata
 import json
 import os
@@ -37,7 +36,7 @@ import numpy as np
 import yaml
 
 from . import __version__
-from .backend.weights import resolve_weights
+from .backend.weights import resolve_weights, sha256_file
 from .clipio import (
     BALL_COLUMNS,
     CANDIDATE_COLUMNS,
@@ -61,6 +60,7 @@ from .types import (
     FrameResult2D,
     PersonDetection2D,
 )
+from .video import VideoWriterError, open_video_writer
 from .viz.overlay2d import render_overlay_2d
 
 BALL_LABEL = "sports ball"
@@ -138,13 +138,9 @@ class ReplayDetections:
 # ----------------------------------------------------------------------------- helpers
 
 
-def _sha256(path: str | Path, limit: int | None = None) -> str | None:
+def _sha256(path: str | Path) -> str | None:
     try:
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        return h.hexdigest()
+        return sha256_file(path)
     except OSError:
         return None
 
@@ -368,11 +364,9 @@ def track_clip(
     )
     writer: cv2.VideoWriter | None = None
     if opts.overlay:
-        writer = cv2.VideoWriter(
-            str(out / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
-        )
-        if not writer.isOpened():
-            writer = None
+        try:
+            writer = open_video_writer(out / "overlay.mp4", fps, (width, height))
+        except VideoWriterError:
             say("warning: OpenCV has no usable mp4v encoder; no overlay video is written")
 
     ball_tracker = BallTracker2D(opts.ball, (width, height))
@@ -493,22 +487,9 @@ def track_clip(
 
     info["frames_processed"] = done
     info["shot_cuts"] = cuts or "none"
-    files = _write_outputs(
-        cfg, opts, header, info, out, fps, players, balls, candidates, foot_table, box_table
-    )
+    files = _write_outputs(cfg, header, info, out, players, balls, candidates, box_table)
     summary = _summarise(
-        info,
-        done,
-        wall,
-        stage,
-        players,
-        balls,
-        candidates,
-        foot_table,
-        box_table,
-        cuts,
-        fps,
-        header,
+        info, done, wall, stage, players, balls, candidates, foot_table, cuts, fps, header
     )
     files.update(_write_reports(out, summary))
     files["tracking.jsonl"] = out / "tracking.jsonl"
@@ -520,9 +501,7 @@ def track_clip(
 # ----------------------------------------------------------------------------- outputs
 
 
-def _write_outputs(
-    cfg, opts, header, info, out, fps, players, balls, candidates, foot_table, box_table
-):
+def _write_outputs(cfg, header, info, out, players, balls, candidates, box_table):
     header = {**header, "video": info}
     write_clip_text(
         out / "tracking.txt",
@@ -555,9 +534,7 @@ def _write_outputs(
     }
 
 
-def _summarise(
-    info, done, wall, stage, players, balls, candidates, foot_table, box_table, cuts, fps, header
-):
+def _summarise(info, done, wall, stage, players, balls, candidates, foot_table, cuts, fps, header):
     ids = sorted({r["id"] for r in players if r["id"] >= 0})
     per_id: dict[int, list[int]] = {}
     for r in players:

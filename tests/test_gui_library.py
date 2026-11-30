@@ -303,7 +303,7 @@ def library(sessions, tmp_path):
 
 
 def test_listing_is_newest_first_with_useful_fields(library):
-    items = library.list()
+    items = library.list_sessions()
     assert [i["id"] for i in items] == ["20261002_100000", "20261001_100000"]  # newest first
     by_id = {i["id"]: i for i in items}
     three, two = by_id["20261001_100000"], by_id["20261002_100000"]
@@ -477,7 +477,7 @@ def test_a_sources_own_tracking_file_is_listed_and_can_be_downloaded(tmp_path):
     assert kinds["tracking.jsonl"] == "log"  # the session's own log is still the log
     assert kinds["tracking_c1.jsonl"] == "source_log"
     assert library.file_path("20261004_100000", "tracking_c1.jsonl").name == "tracking_c1.jsonl"
-    assert [s["id"] for s in library.list()] == ["20261004_100000"]  # still one session
+    assert [s["id"] for s in library.list_sessions()] == ["20261004_100000"]  # still one session
 
 
 def test_thumbnails(library):
@@ -524,7 +524,7 @@ def test_ids_and_file_names_cannot_escape_the_sessions_folder(sessions, tmp_path
     (outside / "tracking.jsonl").write_text("{}\n")
     (sessions / "sneaky").symlink_to(outside, target_is_directory=True)
     try:
-        assert "sneaky" not in {i["id"] for i in library.list()}
+        assert "sneaky" not in {i["id"] for i in library.list_sessions()}
         with pytest.raises(SessionNotFoundError):
             library.dir("sneaky")
     finally:
@@ -541,7 +541,7 @@ def test_unreadable_interrupted_and_foreign_sessions(tmp_path):
         root / "cut" / "tracking.jsonl", walk_frames(40), close=False
     )  # killed mid-session: no end record
     library = SessionLibrary(root)
-    items = {i["id"]: i for i in library.list()}
+    items = {i["id"]: i for i in library.list_sessions()}
     assert set(items) == {"broken", "cut"}
     assert items["broken"]["broken"] and "first line is not JSON" in items["broken"]["error"]
     assert str(root) not in items["broken"]["error"]  # local paths are not sent to the browser
@@ -554,13 +554,13 @@ def test_unreadable_interrupted_and_foreign_sessions(tmp_path):
     assert (
         library.analysis("cut")["result"]["frames"] == 40
     )  # an interrupted log is still replayable
-    assert SessionLibrary(tmp_path / "missing").list() == []
+    assert SessionLibrary(tmp_path / "missing").list_sessions() == []
 
 
 def test_the_sessions_folder_can_change_at_runtime(sessions, tmp_path):
     current = {"root": tmp_path / "empty"}
     library = SessionLibrary(lambda: current["root"])
-    assert library.list() == []
+    assert library.list_sessions() == []
     current["root"] = sessions
-    assert len(library.list()) == 2
+    assert len(library.list_sessions()) == 2
     time.sleep(0)  # (listing re-reads the folder each call)

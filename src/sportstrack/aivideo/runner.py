@@ -43,7 +43,7 @@ class RunError(RuntimeError):
 
 
 def _values(
-    pack: Path, clip: dict[str, Any], manifest: dict[str, Any], out: Path, first_frame: Path | None
+    pack: Path, clip: dict[str, Any], out: Path, first_frame: Path | None
 ) -> dict[str, str]:
     d = pack / "clips" / clip["name"]
     files = clip["files"]
@@ -257,7 +257,6 @@ def run_pack(
             _values(
                 pack,
                 clips[0],
-                manifest,
                 gen / "gen_000.mp4",
                 first_png if first_png.is_file() else None,
             ),
@@ -322,7 +321,7 @@ def run_pack(
                 say(f"{clip['name']}: already generated, keeping it")
                 ok = True
             else:
-                values = _values(pack, clip, manifest, target, prev_last)
+                values = _values(pack, clip, target, prev_last)
                 t0 = time.time()
                 (by_engine if engine is not None else by_command)(clip, values, target, log)
                 ok = True

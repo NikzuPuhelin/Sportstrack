@@ -20,6 +20,19 @@ def _to_numpy(x: Any) -> np.ndarray:
     return np.asarray(x, dtype=float)
 
 
+def keypoints_with_conf(kps: Any, keypoint_conf_min: float) -> np.ndarray:
+    """``(people, 17, 3)`` x, y, confidence from Ultralytics ``Keypoints``; a confidence below
+    ``keypoint_conf_min`` becomes 0 (the coordinates are kept, for debugging)."""
+    xy = _to_numpy(kps.xy).reshape(-1, NUM_KEYPOINTS, 2)
+    conf = (
+        np.ones(xy.shape[:2])
+        if getattr(kps, "conf", None) is None
+        else _to_numpy(kps.conf).reshape(-1, NUM_KEYPOINTS)
+    )
+    conf = np.where(conf >= keypoint_conf_min, conf, 0.0)
+    return np.concatenate([xy, conf[..., None]], axis=2)
+
+
 def parse_pose_results(
     result: Any, camera_id: str, keypoint_conf_min: float = 0.5
 ) -> list[PersonDetection2D]:
@@ -37,13 +50,7 @@ def parse_pose_results(
         return []
     score = _to_numpy(boxes.conf).reshape(-1)
     ids = None if getattr(boxes, "id", None) is None else _to_numpy(boxes.id).reshape(-1)
-    xy = _to_numpy(kps.xy).reshape(-1, NUM_KEYPOINTS, 2)
-    conf = (
-        np.ones(xy.shape[:2])
-        if getattr(kps, "conf", None) is None
-        else _to_numpy(kps.conf).reshape(-1, NUM_KEYPOINTS)
-    )
-    conf = np.where(conf >= keypoint_conf_min, conf, 0.0)
+    keypoints = keypoints_with_conf(kps, keypoint_conf_min)
 
     out = []
     for i in range(len(xyxy)):
@@ -53,7 +60,7 @@ def parse_pose_results(
                 local_track_id=int(ids[i]) if ids is not None else -1,
                 bbox_xyxy=xyxy[i],
                 score=float(score[i]),
-                keypoints=np.concatenate([xy[i], conf[i][:, None]], axis=1),
+                keypoints=keypoints[i].copy(),
             )
         )
     return out

@@ -50,7 +50,9 @@ def test_football_demo_tracks_players_officials_teams_and_the_ball(tmp_path, mon
     assert len(last.players) >= 20  # 22 players and 2 officials, in contact
     assert {p.team for p in last.players} <= {0, 1, 2}
     assert any(p.team is not None for p in last.players)
-    assert (tmp_path / "cache" / "sportstrack").glob("football_*.pkl")  # second start is instant
+    assert list(
+        (tmp_path / "cache" / "sportstrack").glob("football_*.npz")
+    )  # second start is instant
 
 
 def test_unknown_demo_scene_is_refused(tmp_path):

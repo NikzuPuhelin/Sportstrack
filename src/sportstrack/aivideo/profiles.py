@@ -79,10 +79,6 @@ class Profile:
             )
         return w, h
 
-    @property
-    def clip_seconds(self) -> float:
-        return self.frames / self.fps
-
     def to_dict(self) -> dict:
         return {
             "name": self.name, "title": self.title, "fps": self.fps, "frames": self.frames,
