@@ -538,6 +538,21 @@ def test_full_session_lifecycle_over_http(client, server, tmp_path):
         assert client.call("GET", evil)[0] == 404, evil
 
 
+def test_a_large_session_file_is_streamed_exactly_and_head_sends_no_body(client, tmp_path):
+    session = tmp_path / "sessions" / "20261130_120000"
+    session.mkdir(parents=True)
+    (session / "tracking.jsonl").write_text("{}\n")
+    # more than two of the 1 MiB pieces it is sent in
+    payload = np.random.default_rng(0).integers(0, 256, (5 << 20) // 2 + 123, np.uint8).tobytes()
+    (session / "overlay.mp4").write_bytes(payload)
+    url = "/api/sessions/20261130_120000/files/overlay.mp4"
+    status, h, body = client.call("GET", url)
+    assert status == 200 and body == payload and int(h["content-length"]) == len(payload)
+    assert h["x-content-type-options"] == "nosniff" and "attachment" in h["content-disposition"]
+    status, h, body = client.call("HEAD", url)
+    assert status == 200 and body == b"" and int(h["content-length"]) == len(payload)
+
+
 def test_start_validation_errors(client, tmp_path):
     for body, message in [
         ({"source": "carrier-pigeon"}, "source must"),

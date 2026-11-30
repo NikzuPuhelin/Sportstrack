@@ -41,6 +41,7 @@ from ..calibration import CameraModel
 from ..live import (
     CaptureSettings,
     FramePublisher,
+    ProbeResult,
     SourceError,
     SourceInfo,
     SourceRegistry,
@@ -120,10 +121,46 @@ class Response:
     content_type: str = "application/json"
     headers: dict[str, str] = field(default_factory=dict)
     stream: Callable[[BaseHTTPRequestHandler], None] | None = None
+    file: Path | None = (
+        None  # sent from disk in pieces instead of ``body``: a recording can be gigabytes
+    )
 
 
 def json_response(obj: Any, status: int = 200) -> Response:
     return Response(status, json.dumps(obj, allow_nan=False).encode(), "application/json")
+
+
+def _jpeg_response(img: Any) -> Response:
+    _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return Response(200, buf.tobytes(), "image/jpeg", {"Cache-Control": "no-store"})
+
+
+def _probe_payload(res: ProbeResult, **extra: Any) -> dict[str, Any]:
+    return {
+        "ok": res.ok,
+        "width": res.size[0],
+        "height": res.size[1],
+        "fps": round(res.fps_measured, 1),
+        "error": res.error,
+        **extra,
+    }
+
+
+def _grab_still(spec: SourceSpec, label: str) -> Any:
+    """A picture from a source nobody is reading (``None`` if it delivered none); 503 if it cannot be opened."""
+    grabber = CvGrabber(spec, CaptureSettings.as_delivered())
+    img = None
+    try:
+        grabber.open()
+        for _ in range(8):  # the first frames of a webcam are often dark
+            img = grabber.read()
+            if img is None:
+                break
+    except Exception as exc:
+        raise HttpError(503, f"cannot open {label}: {exc}") from exc
+    finally:
+        grabber.close()
+    return img
 
 
 def _host_name(host_header: str) -> str:
@@ -387,40 +424,16 @@ class GuiApp:
         @r("POST", r"/api/devices/probe")
         def probe(req):
             path = capture_device(str(req.json().get("path", "")))
-            res = probe_source(
-                SourceSpec(path, True), CaptureSettings(width=0, height=0, fps=0, fourcc="")
-            )
-            return json_response(
-                {
-                    "ok": res.ok,
-                    "width": res.size[0],
-                    "height": res.size[1],
-                    "fps": round(res.fps_measured, 1),
-                    "error": res.error,
-                }
-            )
+            res = probe_source(SourceSpec(path, True), CaptureSettings.as_delivered())
+            return json_response(_probe_payload(res))
 
         @r("GET", r"/api/devices/snapshot\.jpg")
         def snapshot(req):
             path = capture_device(req.query.get("path", ""))
-            grabber = CvGrabber(
-                SourceSpec(path, True), CaptureSettings(width=0, height=0, fps=0, fourcc="")
-            )
-            try:
-                grabber.open()
-                img = None
-                for _ in range(8):  # the first frames of a webcam are often dark
-                    img = grabber.read()
-                    if img is None:
-                        break
-            except Exception as exc:
-                raise HttpError(503, f"cannot open {path}: {exc}") from exc
-            finally:
-                grabber.close()
+            img = _grab_still(SourceSpec(path, True), path)
             if img is None:
                 raise HttpError(503, "the camera delivered no picture")
-            _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            return Response(200, buf.tobytes(), "image/jpeg", {"Cache-Control": "no-store"})
+            return _jpeg_response(img)
 
         # ---- sources: cameras, streams and files; only the connected ones are ever listed
         def source_json(info: SourceInfo, in_session: set[str]) -> dict[str, Any]:
@@ -505,40 +518,20 @@ class GuiApp:
                         "in_use": True,
                     }
                 )
-            res = probe_source(info.spec, CaptureSettings(width=0, height=0, fps=0, fourcc=""))
-            return json_response(
-                {
-                    "ok": res.ok,
-                    "width": res.size[0],
-                    "height": res.size[1],
-                    "fps": round(res.fps_measured, 1),
-                    "error": res.error,
-                    "in_use": False,
-                }
-            )
+            res = probe_source(info.spec, CaptureSettings.as_delivered())
+            return json_response(_probe_payload(res, in_use=False))
 
         @r("GET", r"/api/sources/snapshot\.jpg")
         def source_snapshot(req):
             info = connected_source(req.query.get("id", ""))
             img = self.manager.source_frame(info.id)  # a source in use: its newest picture
             if img is None:
-                grabber = CvGrabber(info.spec, CaptureSettings(width=0, height=0, fps=0, fourcc=""))
-                try:
-                    grabber.open()
-                    for _ in range(8):  # the first frames of a webcam are often dark
-                        img = grabber.read()
-                        if img is None:
-                            break
-                except Exception as exc:
-                    raise HttpError(503, f"cannot open {info.name}: {exc}") from exc
-                finally:
-                    grabber.close()
+                img = _grab_still(info.spec, info.name)
             if img is None:
                 raise HttpError(503, "the source delivered no picture")
             if img.shape[1] > 960:
                 img = cv2.resize(img, (960, round(img.shape[0] * 960 / img.shape[1])))
-            _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            return Response(200, buf.tobytes(), "image/jpeg", {"Cache-Control": "no-store"})
+            return _jpeg_response(img)
 
         @r("POST", r"/api/rig/validate")
         def rig_validate(req):
@@ -701,8 +694,8 @@ class GuiApp:
         def session_file(req):
             path = self.library.file_path(req.args[0], req.args[1])
             return Response(
-                200, path.read_bytes(), self.library.mime(path),
-                {"Content-Disposition": f'attachment; filename="{path.name}"'},
+                200, content_type=self.library.mime(path), file=path,
+                headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
             )  # fmt: skip
 
         @r("GET", r"/api/sessions/([^/]+)/export\.zip")
@@ -735,7 +728,17 @@ class GuiApp:
 # ----------------------------------------------------------------------------- the server
 
 
-def _make_handler(app: GuiApp, server: GuiServer):
+def _copy_exactly(src: Any, dst: Any, length: int, chunk: int = 1 << 20) -> None:
+    """Copy ``length`` bytes (no more, even if the file grew meanwhile: the header promised that many)."""
+    while length > 0:
+        data = src.read(min(chunk, length))
+        if not data:
+            break
+        dst.write(data)
+        length -= len(data)
+
+
+def _make_handler(app: GuiApp):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "ReplayMaster"
@@ -748,17 +751,29 @@ def _make_handler(app: GuiApp, server: GuiServer):
             if resp.stream is not None:
                 resp.stream(self)
                 return
+            if resp.file is not None:
+                with resp.file.open("rb") as fh:
+                    size = os.fstat(
+                        fh.fileno()
+                    ).st_size  # as opened: a file still growing is sent as it was
+                    self._send_headers(resp, size)
+                    if self.command != "HEAD":
+                        _copy_exactly(fh, self.wfile, size)
+                return
+            self._send_headers(resp, len(resp.body))
+            if self.command != "HEAD":
+                self.wfile.write(resp.body)
+
+        def _send_headers(self, resp: Response, length: int) -> None:
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type)
-            self.send_header("Content-Length", str(len(resp.body)))
+            self.send_header("Content-Length", str(length))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", CSP)
             for k, v in resp.headers.items():
                 self.send_header(k, v)
             self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(resp.body)
 
         def _error(self, status: int, message: str) -> None:
             try:
@@ -863,7 +878,7 @@ class GuiServer:
             session_cls=session_cls,
             sources=sources,
         )
-        self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.app, self))
+        self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.app))
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
         self._thread: threading.Thread | None = None

@@ -57,6 +57,11 @@ class CaptureSettings:
     lossless: bool = False
     open_timeout_s: float = 8.0  # network streams: a host that does not answer must not hang us
 
+    @classmethod
+    def as_delivered(cls) -> CaptureSettings:
+        """No requested size, rate or codec: the source as it comes (for a probe or a still picture)."""
+        return cls(width=0, height=0, fps=0, fourcc="")
+
 
 class FrameGrabber(Protocol):
     """Blocking frame source.  Implementations: :class:`CvGrabber`, the demo's virtual camera."""
