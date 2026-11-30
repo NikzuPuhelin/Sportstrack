@@ -257,10 +257,10 @@ export function mount(root, ctx) {
       const g = groups.get(p.team ?? "x") || { color: p.team_color || p.color, n: 0, team: p.team };
       g.n += 1; groups.set(p.team ?? "x", g);
     }
-    const names = (t, i) => (t == null ? "Players" : t === 2 && groups.size >= 3 ? "Officials" : `Team ${t + 1}`);
+    const names = (t) => (t == null ? "Players" : t === 2 && groups.size >= 3 ? "Officials" : `Team ${t + 1}`);
     mapCount.textContent = `${plural(s.players.length, "player")} · ${plural(s.objects.length, "object")}`;
-    render(mapLegend, ...[...groups.values()].sort((a, b) => (a.team ?? 9) - (b.team ?? 9)).map((g, i) =>
-      h("span", { class: "legend-item" }, h("i", { class: "chip-dot", style: { background: g.color } }), `${names(g.team, i)} · ${g.n}`)),
+    render(mapLegend, ...[...groups.values()].sort((a, b) => (a.team ?? 9) - (b.team ?? 9)).map((g) =>
+      h("span", { class: "legend-item" }, h("i", { class: "chip-dot", style: { background: g.color } }), `${names(g.team)} · ${g.n}`)),
       s.objects.length ? h("span", { class: "legend-item" }, h("i", { class: "chip-dot", style: { background: "#ffc400" } }), "Ball") : null,
       h("span", { class: "legend-item muted" }, "dashed = hidden, position predicted"));
   }

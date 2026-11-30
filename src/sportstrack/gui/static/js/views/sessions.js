@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { h, render } from "../dom.js";
-import { bytes, duration, plural, when } from "../format.js";
+import { bytes, duration, when } from "../format.js";
 import { icon } from "../icons.js";
 
 const EMPTY_ART = `<svg width="132" height="92" viewBox="0 0 132 92" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

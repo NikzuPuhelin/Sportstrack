@@ -28,6 +28,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import paths
 
@@ -203,7 +204,6 @@ def fetch(
     tmp = Path(tmp_name)
     try:
         digest = hashlib.sha256()
-        done = 0
         if base.startswith(("http://", "https://")):
             # (an http mirror is fine: what arrives is checked against the checksum before it is used)
             request = urllib.request.Request(base + name, headers={"User-Agent": "replaymaster"})
@@ -215,12 +215,7 @@ def fetch(
                     open(tmp, "wb") as out,
                 ):
                     total = int(resp.headers.get("Content-Length") or info.size)
-                    while chunk := resp.read(CHUNK):
-                        out.write(chunk)
-                        digest.update(chunk)
-                        done += len(chunk)
-                        if progress:
-                            progress(done, total)
+                    done = _copy_hashed(resp, out, digest, total, progress)
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 raise WeightsError(f"could not download {name} from {base}: {exc}") from exc
         else:
@@ -228,12 +223,7 @@ def fetch(
             if not src.is_file():
                 raise WeightsError(f"{name} is not in {src.parent}")
             with open(src, "rb") as inp, open(tmp, "wb") as out:
-                while chunk := inp.read(CHUNK):
-                    out.write(chunk)
-                    digest.update(chunk)
-                    done += len(chunk)
-                    if progress:
-                        progress(done, src.stat().st_size)
+                done = _copy_hashed(inp, out, digest, src.stat().st_size, progress)
         if done != info.size:
             raise WeightsError(
                 f"{name} is {done} bytes, expected {info.size}: the download is incomplete"
@@ -249,6 +239,20 @@ def fetch(
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()
+
+
+def _copy_hashed(
+    inp: Any, out: Any, digest: Any, total: int, progress: Callable[[int, int], None] | None
+) -> int:
+    """Copy ``inp`` to ``out`` in pieces, feeding ``digest`` and ``progress``; returns the bytes copied."""
+    done = 0
+    while chunk := inp.read(CHUNK):
+        out.write(chunk)
+        digest.update(chunk)
+        done += len(chunk)
+        if progress:
+            progress(done, total)
+    return done
 
 
 # ----------------------------------------------------------------------------- state

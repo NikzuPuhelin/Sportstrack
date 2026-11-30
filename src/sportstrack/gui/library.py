@@ -484,7 +484,7 @@ class SessionLibrary:
         return _MIME.get(path.suffix.lower(), "application/octet-stream")
 
     # ------------------------------------------------------------------ listing
-    def list(self) -> list[dict[str, Any]]:
+    def list_sessions(self) -> list[dict[str, Any]]:
         root = self.root
         if not root.is_dir():
             return []

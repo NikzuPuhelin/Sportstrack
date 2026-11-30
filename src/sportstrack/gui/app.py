@@ -638,7 +638,7 @@ class GuiApp:
         @r("GET", r"/api/sessions")
         def sessions(req):
             live_id = self.manager.current_session_id
-            items = [{**i, "live": i["id"] == live_id} for i in self.library.list()]
+            items = [{**i, "live": i["id"] == live_id} for i in self.library.list_sessions()]
             return json_response({"sessions": items, "folder": str(self.library.root)})
 
         @r("GET", r"/api/sessions/([^/]+)")
