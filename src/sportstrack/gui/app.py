@@ -19,6 +19,7 @@ import importlib.util
 import ipaddress
 import json
 import logging
+import math
 import mimetypes
 import os
 import platform
@@ -109,7 +110,7 @@ class Request:
             value = float(raw)
         except ValueError as exc:
             raise HttpError(400, f"{name} must be a number") from exc
-        if value != value or value in (float("inf"), float("-inf")):
+        if not math.isfinite(value):
             raise HttpError(400, f"{name} must be finite")
         return value
 

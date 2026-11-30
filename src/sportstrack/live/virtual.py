@@ -20,8 +20,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import os
-import pickle
 import time
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -141,7 +141,7 @@ def make_football_scene(
     )
 
 
-_FOOTBALL_CACHE_VERSION = 1
+_FOOTBALL_CACHE_VERSION = 2  # 2: an .npz of JPEG bytes (no pickle)
 
 
 def _cache_dir() -> Path:
@@ -158,20 +158,17 @@ def prepare_football_frames(
     first start of a given rig pays the few seconds this takes.
     """
     ids = list(scene.cameras)
-    key = hashlib.sha1(
+    key = hashlib.sha1(  # a cache key, not a security measure
         repr(
             (_FOOTBALL_CACHE_VERSION, scene.seed, scene.fps, scene.n_frames, ids,
              [scene.cameras[c].image_size for c in ids], scene.difficulty)
-        ).encode()
+        ).encode(),
+        usedforsecurity=False,
     ).hexdigest()[:16]  # fmt: skip
-    path = _cache_dir() / f"football_{key}.pkl"
-    try:
-        with path.open("rb") as fh:
-            cached = pickle.load(fh)
-        if set(cached) == set(ids):
-            return cached
-    except (OSError, pickle.UnpicklingError, EOFError, AttributeError):
-        pass
+    path = _cache_dir() / f"football_{key}.npz"
+    cached = _load_jpegs(path, ids)
+    if cached is not None:
+        return cached
     if progress:
         progress(f"Rendering the football play for {len(ids)} cameras (first start only)...")
     frames: dict[str, list[np.ndarray]] = {}
@@ -184,11 +181,36 @@ def prepare_football_frames(
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         with tmp.open("wb") as fh:
-            pickle.dump(frames, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            _save_jpegs(fh, frames)
         tmp.replace(path)
     except OSError:
         pass  # a read-only home: just render every time
     return frames
+
+
+def _save_jpegs(fh, frames: dict[str, list[np.ndarray]]) -> None:
+    """Per camera, the JPEGs one after another and where each one ends: plain arrays, nothing to unpickle."""
+    arrays: dict[str, np.ndarray] = {}
+    for i, jpegs in enumerate(frames.values()):
+        arrays[f"data_{i}"] = (
+            np.concatenate([j.ravel() for j in jpegs]) if jpegs else np.zeros(0, np.uint8)
+        )
+        arrays[f"ends_{i}"] = np.cumsum([j.size for j in jpegs], dtype=np.int64)
+    np.savez(fh, cameras=np.array(list(frames)), **arrays)
+
+
+def _load_jpegs(path: Path, ids: list[str]) -> dict[str, list[np.ndarray]] | None:
+    """What :func:`_save_jpegs` wrote, if it is there, readable and for these cameras."""
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            cameras = [str(c) for c in z["cameras"]]
+            if set(cameras) != set(ids):
+                return None
+            return {
+                cid: np.split(z[f"data_{i}"], z[f"ends_{i}"][:-1]) for i, cid in enumerate(cameras)
+            }
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return None
 
 
 class FootballVirtualCamera:

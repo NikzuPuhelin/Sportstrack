@@ -624,7 +624,7 @@ class SessionLibrary:
     def _cache_file(self, d: Path, sig: tuple[int, int]) -> Path | None:
         if self._cache is None:
             return None
-        key = hashlib.sha1(str(d.resolve()).encode()).hexdigest()[:16]
+        key = hashlib.sha1(str(d.resolve()).encode(), usedforsecurity=False).hexdigest()[:16]
         return self._cache / f"analysis-{key}-{sig[0]}-{sig[1]}-v{ANALYSIS_VERSION}.json"
 
     def analysis(self, sid: str, wait_s: float = 3.0) -> dict[str, Any]:
