@@ -254,6 +254,7 @@ def test_a_user_install_does_everything_in_order(home, tmp_path, stand_ins):
     result = run_script(
         INSTALL, "--user", "--prefix", str(prefix), "--listen", "0.0.0.0", "--port", "9000",
         "--sessions", str(tmp_path / "sessions"), "--autostart", "--weights-from", "/mnt/models",
+        "--cpu",  # (without it a machine with an NVIDIA GPU would install the CUDA build: the test must not depend on the machine)
         home=home, env=env,
     )  # fmt: skip
     assert result.returncode == 0, result.stdout + result.stderr

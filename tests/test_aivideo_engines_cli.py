@@ -152,6 +152,8 @@ def test_plan_as_json_and_for_one_family(capsys):
                 "animatediff",
                 "--vram-gb",
                 "8",
+                "--ram-gb",
+                "32",  # (the machine's own free memory would make the plan depend on the machine)
                 "--offload",
                 "sequential",
                 "--json",

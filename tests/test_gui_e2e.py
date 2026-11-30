@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import cv2
@@ -62,7 +63,10 @@ def test_gui_in_a_real_browser(tmp_path, monkeypatch):
     world = tmp_path / "world.json"
 
     def write_world(cameras, up=()):
-        world.write_text(json.dumps({"cameras": cameras, "up": list(up)}))
+        # replaced in one step: the server's threads read this file while the browser test changes it
+        tmp = world.with_name(world.name + ".tmp")
+        tmp.write_text(json.dumps({"cameras": cameras, "up": list(up)}))
+        tmp.replace(world)
 
     write_world(
         [
@@ -78,6 +82,12 @@ def test_gui_in_a_real_browser(tmp_path, monkeypatch):
     )
 
     def state():
+        # (the file is replaced in one step, so on POSIX it is always whole; elsewhere a reader can catch it mid-replace)
+        for _ in range(100):
+            try:
+                return json.loads(world.read_text())
+            except (json.JSONDecodeError, FileNotFoundError):
+                time.sleep(0.01)
         return json.loads(world.read_text())
 
     def discover():
