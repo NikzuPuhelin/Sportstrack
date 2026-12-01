@@ -21,6 +21,7 @@ from sportstrack.aivideo.engines.comfy import (
     load_workflow,
     placeholders_in,
 )
+from sportstrack.aivideo.motion import reference_strength
 from sportstrack.aivideo.pack import PackOptions, build_pack
 from sportstrack.aivideo.runner import RunError, run_pack
 
@@ -596,6 +597,52 @@ def test_a_pack_is_made_by_a_comfyui_server_and_stitched(comfy, tmp_path):
             badge=None,
             resume=False,
         )
+
+
+# LTX-2.5 the ComfyUI way (quantised weights, LTX's own nodes): the prompt with the movement the tracking measured,
+# the first frame put on the frame it shows, and the control strength from how well each clip was tracked
+LTX_WORKFLOW = {
+    **WORKFLOW,
+    "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "{prompt} {movement}", "clip": ["9", 1]}},
+    "7": {"class_type": "LoadImage", "inputs": {"image": "{first_frame}"}},
+    "8": {"class_type": "LTXVAddGuide", "inputs": {"image": ["7", 0], "frame_idx": "{first_frame_index}", "strength": 1.0}},
+    "10": {"class_type": "LoraLoaderModelOnly", "inputs": {"strength_model": "{strength}", "lora_name": "union.safetensors"}},
+}  # fmt: skip
+
+
+def test_an_ltx_workflow_gets_the_movement_the_first_frames_place_and_the_strength(comfy, tmp_path):
+    comfy.known |= {"LTXVAddGuide", "LoraLoaderModelOnly"}
+    specs = two_people(80)
+    log, video = write_2d_log(tmp_path / "t.jsonl", specs), write_footage(tmp_path / "v.mp4", specs)
+    build_pack(
+        log, tmp_path / "pack",
+        PackOptions(model="ltx-2.5", view="source", frames=17, size=(256, 128), overlap=10, video=video, max_clips=2),
+    )  # fmt: skip
+    run_pack(
+        tmp_path / "pack",
+        engine=ComfyEngine(
+            write_workflow(tmp_path, LTX_WORKFLOW),
+            server=comfy.url,
+            poll_s=0.0,
+            sleep=lambda s: None,
+        ),
+        badge=None,
+    )
+    clips = json.loads((tmp_path / "pack" / "manifest.json").read_text())["clips"]
+    assert len(comfy.prompts) == len(clips) == 2
+    for sent, clip in zip(comfy.prompts, clips, strict=True):
+        motion = json.loads(
+            (tmp_path / "pack" / "clips" / clip["name"] / "motion.json").read_text()
+        )
+        assert motion["sentences"]
+        assert sent["2"]["inputs"]["text"] == clip["prompt"] + " " + " ".join(motion["sentences"])
+        strength = sent["10"]["inputs"]["strength_model"]
+        assert isinstance(strength, float) and strength == reference_strength(
+            clip["suitability"]["score"]
+        )
+    # the footage's first frame is frame 0; the previous clip's last frame is the next clip's frame overlap - 1
+    assert [p["8"]["inputs"]["frame_idx"] for p in comfy.prompts] == [0, 9]
+    assert comfy.prompts[1]["7"]["inputs"]["image"].endswith("_clip_001_first_frame.png")
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://host/", "127.0.0.1:8188", ""])

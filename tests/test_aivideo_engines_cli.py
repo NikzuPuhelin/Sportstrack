@@ -68,7 +68,11 @@ def test_plan_for_a_gpu_you_describe(capsys):
     )
     # the 14B model's files are loaded into the main memory first: 32 GB are not enough for it, whatever the card
     line = next(x for x in out.splitlines() if x.strip().startswith("wan-vace-14b"))
-    assert " no " in line and "48 GB of main memory and 32 GB are free" in line
+    assert (
+        " no " in line
+        and "49 GB of main memory and 32 GB are free" in line
+        and "--ram-gb 49" in line
+    )
     assert "Chosen by `--family auto`: wan-vace-1.3b" in out and "estimates" in out
 
 
@@ -121,7 +125,7 @@ def test_plan_as_json_and_for_one_family(capsys):
     )
     data = json.loads(capsys.readouterr().out)
     assert (
-        set(data["plans"]) == {"animatediff", "wan-vace-1.3b", "wan-vace-14b"}
+        set(data["plans"]) == {"animatediff", "wan-vace-1.3b", "wan-vace-14b", "ltx-2.5"}
         and data["picked"] == "wan-vace-1.3b"
     )
     assert data["plans"]["wan-vace-14b"]["offload"] == "group" and data["hardware"]["cc"] == [8, 9]
@@ -346,6 +350,25 @@ def test_a_dry_run_shows_the_plan_and_loads_nothing(pack, rtx3060, capsys):
         )
         == 2
     )
+
+
+def test_the_main_memory_a_run_plans_with_can_be_given(pack, rtx3060, monkeypatch, capsys):
+    # 12 GB free: Wan 1.3B cannot even be loaded; with a swap file you may say there is more
+    monkeypatch.setattr(local, "available_ram_gb", lambda: 12.0)
+    args = [
+        "aivideo",
+        "run",
+        str(pack),
+        "--engine",
+        "local",
+        "--dry-run",
+        "--family",
+        "wan-vace-1.3b",
+    ]
+    assert main(args) == 1
+    assert "main memory" in capsys.readouterr().err
+    assert main([*args, "--ram-gb", "24"]) == 0
+    assert "nothing was loaded" in capsys.readouterr().out
 
 
 def test_a_run_without_a_gpu_says_so(pack, no_gpu, capsys):

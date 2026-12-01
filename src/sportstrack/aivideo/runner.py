@@ -27,14 +27,17 @@ import numpy as np
 
 from .. import __version__
 from .engines.base import ClipJob, Engine, EngineError
+from .motion import movement_sentences, reference_strength
 from .pack import PROVENANCE
 from .videoio import VideoSink
 
 CONTROL_FILES = ("pose", "depth", "boxes", "proxy", "trail", "topdown", "source")
 KNOWN = (
     "clip_dir", "index", "seed", "frames", "fps", "width", "height", "prompt", "prompt_file", "negative",
-    "negative_file", "first_frame", "out", "trajectories", "caption", *CONTROL_FILES,
+    "negative_file", "first_frame", "first_frame_index", "overlap", "out", "trajectories", "skeletons", "motion", "caption",
+    "movement", "strength", "suitability", "view", *CONTROL_FILES,
 )  # fmt: skip
+OPTIONAL = ("negative", "movement")  # may be empty: no negative prompt, nothing measured
 BADGE_TEXT = "AI-generated replay"
 
 
@@ -43,10 +46,27 @@ class RunError(RuntimeError):
 
 
 def _values(
-    pack: Path, clip: dict[str, Any], out: Path, first_frame: Path | None
+    pack: Path,
+    clip: dict[str, Any],
+    out: Path,
+    first_frame: Path | None,
+    *,
+    chained: bool = False,
+    view: str = "",
 ) -> dict[str, str]:
+    """The placeholders of one clip.  ``chained``: ``first_frame`` is the previous clip's last frame, which shows this
+    clip's frame ``overlap - 1`` (``first_frame_index``) - the footage's own first frame shows frame 0.  ``movement``
+    is what the tracking measured (the players', the ball's and the camera's movement, in sentences) and ``strength``
+    how strictly a controlled model should follow the skeletons, from how well the clip was tracked."""
     d = pack / "clips" / clip["name"]
     files = clip["files"]
+    overlap = int(clip.get("overlap_frames") or 0)
+    suitability = (clip.get("suitability") or {}).get("score")
+    movement = movement_sentences(
+        motion_file=d / files["motion"] if "motion" in files else None,
+        skeletons_file=d / files["skeletons"] if "skeletons" in files else None,
+        caption_file=d / files["caption"], view_spec=view,
+    )  # fmt: skip
     v = {
         "clip_dir": str(d), "index": str(clip["index"]), "seed": str(clip["seed"]), "frames": str(clip["frames"]),
         "fps": f"{clip['fps']:g}", "width": str(clip["size"][0]), "height": str(clip["size"][1]),
@@ -55,7 +75,13 @@ def _values(
         "negative_file": str(d / files["negative"]), "out": str(out),
         "trajectories": str(d / files["trajectories"]), "caption": str(d / files["caption"]),
         "first_frame": str(first_frame) if first_frame else "",
+        "first_frame_index": str(max(overlap - 1, 0) if chained and first_frame else 0), "overlap": str(overlap),
+        "suitability": "" if suitability is None else f"{float(suitability):.3f}", "view": view,
+        "movement": " ".join(movement), "strength": f"{reference_strength(suitability):g}",
     }  # fmt: skip
+    for k in ("skeletons", "motion"):
+        if k in files:
+            v[k] = str(d / files[k])
     for k in CONTROL_FILES:
         if k in files:
             v[k] = str(d / files[k])
@@ -78,7 +104,7 @@ def command_args(template: str, values: dict[str, str]) -> list[str]:
                 raise RunError(
                     f"unknown placeholder {{{name}}}; known: {', '.join('{' + k + '}' for k in KNOWN)}"
                 )
-            if name not in values or (values[name] == "" and name != "negative"):
+            if name not in values or (values[name] == "" and name not in OPTIONAL):
                 hint = (
                     " - make the pack with --video (the real footage)"
                     if name == "first_frame"
@@ -313,6 +339,8 @@ def run_pack(
         say(described)
     try:
         prev_last: Path | None = first_png if first_png.is_file() else None
+        chained = False  # from the second clip on, the first frame is the previous clip's last
+        view = str((manifest.get("view") or {}).get("spec") or "")
         for clip in clips:
             i = clip["index"]
             target = gen / f"gen_{i:03d}.mp4"
@@ -321,13 +349,14 @@ def run_pack(
                 say(f"{clip['name']}: already generated, keeping it")
                 ok = True
             else:
-                values = _values(pack, clip, target, prev_last)
+                values = _values(pack, clip, target, prev_last, chained=chained, view=view)
                 t0 = time.time()
                 (by_engine if engine is not None else by_command)(clip, values, target, log)
                 ok = True
                 say(f"{clip['name']}: done in {time.time() - t0:.0f} s")
             nxt = gen / f"last_{i:03d}.png"
             prev_last = nxt if last_frame(target, nxt) else None
+            chained = True
             cap = cv2.VideoCapture(str(target))
             n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             cap.release()

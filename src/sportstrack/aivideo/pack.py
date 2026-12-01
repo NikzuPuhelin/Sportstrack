@@ -5,6 +5,7 @@
     clip_000/
       pose.mp4  depth.mp4  boxes.mp4  proxy.mp4  trail.mp4  topdown.mp4   the control pictures (as chosen)
       trajectories.json     ball and player point tracks (pixels and 0..1) for trajectory-conditioned models
+      motion.json           the movement measured from the tracking (speeds, directions, gaits) and its sentences
       prompt.txt negative.txt caption.json                               what the clip is about, from the data
       first_frame.png  reference/  source.mp4                            from the footage, when it is given
       clip.json                                                          timing, size, how well tracked
@@ -32,6 +33,7 @@ from .. import __version__
 from ..backend.weights import sha256_file
 from .appearance import apply_appearance
 from .captions import NEGATIVE, Caption, describe
+from .motion import motion_record
 from .profiles import ClipPlan, Profile, custom_profile, get_profile, plan_clips
 from .recipes import readme_text, recipe_text
 from .render import CONTROL_KINDS, Renderer, RenderError
@@ -372,9 +374,9 @@ def _write_clip(
         for k, imgs in png.items():
             write_png_sequence(imgs, clip_dir / f"{k}_png", k)
             files[f"{k}_png"] = f"{k}_png/"
+    skeletons = _skeleton_frames(drawn, size, profile.fps)
     (clip_dir / "skeletons.json").write_text(
-        json.dumps(_skeleton_frames(drawn, size, profile.fps), separators=(",", ":")),
-        encoding="utf-8",
+        json.dumps(skeletons, separators=(",", ":")), encoding="utf-8"
     )
     files["skeletons"] = "skeletons.json"
     traj = _trajectories(scene, view, times, size, profile.fps)
@@ -394,6 +396,12 @@ def _write_clip(
     (clip_dir / "negative.txt").write_text(NEGATIVE + "\n", encoding="utf-8")
     (clip_dir / "caption.json").write_text(json.dumps(cap.to_dict(), indent=2), encoding="utf-8")
     files.update(prompt="prompt.txt", negative="negative.txt", caption="caption.json")
+    # the movement parameters of the tracking (speeds, directions, gaits, the ball, how complete the skeletons are)
+    # and the sentences they make - what `run --engine local --family ltx-2.5` adds to the prompt
+    (clip_dir / "motion.json").write_text(
+        json.dumps(motion_record(skeletons, cap.to_dict(), opts.view), indent=2), encoding="utf-8"
+    )
+    files["motion"] = "motion.json"
     refs: list[str] = []
     if video is not None:
         files.update(

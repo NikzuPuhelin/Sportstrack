@@ -11,6 +11,7 @@ no PyTorch.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -277,7 +278,7 @@ def candidates(
         fam.gb("text") >= 1.0
     )  # a big text encoder is worth placing on the CPU; a small one is not
     text_options = ("gpu", "cpu") if has_text else ("gpu",)
-    vae32_options = (True, False) if fam.kind == "dit" else ((True,) if hw.gtx16 else (False,))
+    vae32_options = (True, False) if fam.decoder_fp32 else ((True,) if hw.gtx16 else (False,))
     n = 0
     base_notes = []
     if hw.gtx16:
@@ -317,12 +318,9 @@ def candidates(
 def _fits(p: Plan, hw: Hardware) -> bool:
     if p.est_vram_gb > hw.vram_gb * SAFETY:
         return False
-    return not (
-        hw.ram_gb is not None
-        and not hw.unified
-        and p.offload != "none"
-        and p.est_ram_gb > hw.ram_gb
-    )
+    # every plan loads the whole pipeline into the main memory first (the GPU gets it from there), so the main memory
+    # is a limit for all of them - a plan that keeps nothing there afterwards still needs it while loading
+    return not (hw.ram_gb is not None and not hw.unified and p.est_ram_gb > hw.ram_gb)
 
 
 def _refusal(fam: Family, hw: Hardware, dtype: str | None = None) -> str | None:
@@ -368,22 +366,25 @@ def plan(
     why = _refusal(fam, hw, dtype)
     if why:
         return replace(base, reason=why, alternatives=alternatives())
-    last: Plan | None = None
+    tried: list[Plan] = []
     for p in candidates(fam, hw, frames, size, offload=offload, fp8=fp8, dtype=dtype):
-        last = p
         if _fits(p, hw):
             return _with_warnings(p, fam, hw)
-    need = f"about {last.est_vram_gb:.1f} GB" if last else "more"
-    ram_short = (
-        last is not None
-        and hw.ram_gb is not None
-        and last.est_ram_gb > hw.ram_gb
-        and last.est_vram_gb <= hw.vram_gb * SAFETY
-    )
-    reason = (
-        f"even the most frugal way needs {last.est_ram_gb:.0f} GB of main memory and {hw.ram_gb:.0f} GB are free" if ram_short and last and hw.ram_gb
-        else f"{fam.title} at {size[0]}x{size[1]} needs {need} of GPU memory even when almost everything is offloaded, and {hw.vram_gb:.1f} GB are free"
-    )  # fmt: skip
+        tried.append(p)
+    # the card could take some of them: then the main memory is what is short
+    card_fits = [p.est_ram_gb for p in tried if p.est_vram_gb <= hw.vram_gb * SAFETY]
+    if card_fits and hw.ram_gb is not None:
+        least = math.ceil(min(card_fits))
+        reason = (
+            f"even the most frugal way needs {least} GB of main memory and {hw.ram_gb:.0f} GB are free"
+            f" (a swap file makes up for it, slowly: --ram-gb {least})"
+        )
+    else:
+        need = f"about {tried[-1].est_vram_gb:.1f} GB" if tried else "more"
+        reason = (
+            f"{fam.title} at {size[0]}x{size[1]} needs {need} of GPU memory even when almost everything is offloaded,"
+            f" and {hw.vram_gb:.1f} GB are free"
+        )
     return replace(base, reason=reason, alternatives=alternatives())
 
 

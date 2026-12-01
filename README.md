@@ -1,4 +1,4 @@
-# ReplayMaster
+# Sportstrack
 
 Tracks players and equipment from several cameras or from a video file, and gives you per-athlete 3D skeletons with
 persistent IDs, speeds, events and the ball - in a web interface, as files, and as input for AI video models.
@@ -729,6 +729,14 @@ pipeline, which model takes which control, training sets, limits, rights and lab
 frugal plan if the card runs out of memory. **Built and tested with stand-ins, not run on a GPU** - see
 **[docs/gpu.md](docs/gpu.md)**.
 
+**LTX-2.5, driven by the tracking.** On a machine that can hold it (a 32 GB card or larger and about 72 GB of main memory),
+`aivideo run PACK --engine local --family ltx-2.5` makes the clips with Lightricks' LTX-2.5 (distilled, 8 steps) and the Union
+Control IC-LoRA, and the YOLO tracking steers it: the players' pose skeletons are the motion it follows, each player's measured
+speed, direction and gait - and the ball's - go into the prompt (and into the pack's `motion.json`), how well a clip was tracked
+sets how strictly its skeletons are followed, and each clip starts on the last frames of the one before. The weights are gated:
+accept the licence on Hugging Face and log in first. **Not run on a GPU either** - see
+[LTX-2.5](docs/gpu.md#ltx-25-driven-by-the-tracking).
+
 ## Layout
 
 ```
@@ -818,7 +826,8 @@ supported - see above; the browser stream is a local viewer with no authenticati
   clip and on the simulated play; **no video-generation model was run**, so how well any model follows a pack is
   untested (`docs/ai-replay.md`). The **NVIDIA GPU bridge** (`sportstrack gpu`, `--engine local | comfyui`) is tested with
   stand-ins (a fake model, a fake ComfyUI server, `diffusers`' source for the call signatures) and has **not been run on a GPU**
-  (`docs/gpu.md`).
+  (`docs/gpu.md`). So for **LTX-2.5**: its adapter and the movement analysis are tested (a stand-in pipeline, synthetic tracks,
+  the `diffusers` 0.43 source); its weights were not downloaded and it has not been run.
 * **Throughput** in the demo excludes neural-net inference. Real FPS will be dominated by two YOLO
   passes per camera per frame.
 

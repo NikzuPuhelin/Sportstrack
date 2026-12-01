@@ -44,6 +44,7 @@ def readme_text(m: dict[str, Any]) -> str:
         lines.append(f"* `{k}.mp4` - {CONTROL_TEXT.get(k, k)}")
     lines += [
         "* `trajectories.json` - point tracks of the ball and the main players (pixels and 0..1), for trajectory-conditioned models",
+        "* `motion.json` - the movement measured from the tracking (each player's speed, direction, gait, the ball) and the sentences it makes",
         "* `skeletons.json` - the tracking itself in this clip's frames and pixels: every person's 17 joints, box, team, id, and the ball",
         "* `prompt.txt`, `negative.txt`, `caption.json` - what the clip is about, written from the measured data (`caption.json` has the facts behind it)",
         "* `first_frame.png`, `reference/`, `source.mp4` - from the real footage, when `--video` was given",
@@ -127,6 +128,21 @@ LTX-Video is fast and runs at 24 fps with clip lengths of 8n+1 frames and sizes 
 depth control are available as control LoRAs for it: load the LoRA of the control you want and give `pose.mp4` /
 `depth.mp4` as the control video with `prompt.txt`. Without a control LoRA, use `proxy.mp4` as the input of its
 video-to-video mode with a denoise of about 0.6-0.8.
+""",
+    "ltx-2.5": """\
+## LTX-2.5 (distilled) + Union Control IC-LoRA
+
+`sportstrack aivideo run PACK --engine local --family ltx-2.5` generates this pack on an NVIDIA GPU of this machine:
+`pose.mp4` (the tracking drawn as skeletons) is the IC-LoRA's reference video, `first_frame.png` (and, for the clips
+after the first, the last frame of the clip before, on the frame it shows) a frame condition, and the prompt is
+`prompt.txt` followed by `motion.json`'s sentences - the movement measured from the tracking. How strictly the
+skeletons are followed comes from the clip's suitability. The distilled model runs 8 steps without guidance.
+
+The weights are gated (accept the licence of Lightricks/LTX-2.5-Diffusers on Hugging Face and log in) and large:
+about 72 GB of main memory to load. In ComfyUI (quantised weights fit smaller machines), use LTX's IC-LoRA workflow
+with the Union Control LoRA and the distilled checkpoint, run by `sportstrack aivideo run PACK --engine comfyui
+--workflow wf.json`: `{pose}` as the control video, `{prompt} {movement}` as the prompt, `{strength}` as the LoRA's
+strength and `{first_frame}` on frame `{first_frame_index}` of the guide node.
 """,
     "hunyuanvideo": """\
 ## HunyuanVideo

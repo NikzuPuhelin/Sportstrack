@@ -12,12 +12,11 @@ from typing import Any
 from ..argtypes import capability_arg, positive_float, positive_int, size_arg
 from ..render import CONTROL_KINDS
 from .base import Engine, EngineError
-from .families import FAMILIES, PACK_PROFILE, get_family
+from .families import FAMILIES, PACK_PROFILE, QUALITY_ORDER, get_family
 from .plan import SPEED, Hardware, Plan
 from .plan import plan as make_plan
 
 SPEED_RANK = {"fast": 0, "medium": 1, "very slow": 3, "-": 9}
-QUALITY_ORDER = ("wan-vace-14b", "wan-vace-1.3b", "animatediff")
 
 
 # ----------------------------------------------------------------------------- the options
@@ -42,6 +41,12 @@ def add_engine_args(p: argparse.ArgumentParser) -> None:
         help="the GPU (its index in nvidia-smi; default: the one with the most free memory)",
     )
     g.add_argument(
+        "--ram-gb",
+        type=positive_float,
+        help="main memory to plan with, in GB (default: what is free here; every model is loaded into it first - "
+        "with a swap file a larger number lets a load through, slowly)",
+    )
+    g.add_argument(
         "--offload",
         default="auto",
         choices=("auto", "none", "model", "group", "sequential"),
@@ -64,7 +69,17 @@ def add_engine_args(p: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--conditioning-scale",
         type=positive_float,
-        help="how strictly the control video is followed (default 1.0)",
+        help="how strictly the control video is followed (default 1.0; LTX-2.5: 0.7 to 1.0, from how well the clip is "
+        "tracked)",
+    )
+    g.add_argument(
+        "--model-repo",
+        help="(LTX-2.5) another diffusers-format repository or folder of the model (default Lightricks/LTX-2.5-Diffusers)",
+    )
+    g.add_argument(
+        "--control-lora",
+        help="(LTX-2.5) the IC-LoRA that follows the control video: a .safetensors file or OWNER/REPO/FILE.safetensors "
+        "(default: Lightricks' Union Control, pose + depth + canny)",
     )
     g.add_argument(
         "--references",
@@ -122,6 +137,7 @@ def make_engine(args: argparse.Namespace, progress: Any = print) -> Engine:
             family=args.family, control=args.control, gpu=args.gpu, offload=None if args.offload == "auto" else args.offload, fp8=args.fp8,
             dtype=None if args.dtype == "auto" else args.dtype, steps=args.steps, guidance=args.guidance, models_dir=args.models_dir,
             offline=args.offline, probe=args.probe, references=args.references, conditioning_scale=args.conditioning_scale, progress=progress,
+            model_repo=args.model_repo, control_lora=args.control_lora, ram_gb=args.ram_gb,
         )  # fmt: skip
     from .comfy import ComfyEngine
 

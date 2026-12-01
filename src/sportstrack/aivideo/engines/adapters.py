@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import re
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
+from ..motion import reference_strength
 from .base import ClipJob, EngineError, Progress, read_image
-from .families import Family
+from .families import LTX_CONTROL_LORA, Family
 from .plan import Plan
 from .runtime import TorchRuntime
 
@@ -55,6 +59,30 @@ WAN_ENCODE = (
 )
 
 
+# LTX-2.5: the IC-LoRA pipeline, its frame and reference conditions (`diffusers.pipelines.ltx2`)
+LTX2_CALL = (
+    "prompt_embeds", "prompt_attention_mask", "negative_prompt_embeds", "negative_prompt_attention_mask",
+    "reference_conditions", "conditions", "reference_downscale_factor", "height", "width", "num_frames", "frame_rate",
+    "num_inference_steps", "sigmas", "guidance_scale", "stg_scale", "modality_scale", "audio_guidance_scale",
+    "audio_stg_scale", "audio_modality_scale", "generator", "output_type", "return_dict",
+)  # fmt: skip
+LTX2_ENCODE = (
+    "prompt",
+    "negative_prompt",
+    "do_classifier_free_guidance",
+    "num_videos_per_prompt",
+    "max_sequence_length",
+    "device",
+    "dtype",
+)
+LTX2_CONDITIONS = {
+    "LTX2ReferenceCondition": ("frames", "strength"),
+    "LTX2VideoCondition": ("frames", "index", "strength", "crf"),
+}
+LTX_IMAGE_CRF = 18  # the H.264 quality LTX-2.5's single-frame conditions were trained at (diffusers' LTX2_5_IMAGE_CRF)
+LTX_TEMPORAL = 8  # pixel frames per latent frame
+
+
 def animatediff_kwargs(
     job: ClipJob, plan: Plan, generator: Any, frames: list[Any], scale: float
 ) -> dict[str, Any]:
@@ -87,6 +115,68 @@ def wan_encode_kwargs(prompt: str, negative: str, device: Any, dtype: Any) -> di
         "prompt": prompt, "negative_prompt": negative, "do_classifier_free_guidance": True, "num_videos_per_prompt": 1,
         "max_sequence_length": 512, "device": device, "dtype": dtype,
     }  # fmt: skip
+
+
+def ltx2_kwargs(
+    plan: Plan,
+    generator: Any,
+    embeds: tuple[Any, Any, Any, Any],
+    reference: Any,
+    conditions: list[Any] | None,
+    reference_factor: int,
+    frame_rate: float,
+    sigmas: list[float],
+) -> dict[str, Any]:
+    """The distilled recipe: one forward pass per step.  The pipeline turns on classifier-free, spatio-temporal and
+    modality guidance when *either* its video or its audio scale asks for it (and its defaults ask for all three), so
+    every one of the six is set to "off" - unless ``plan.guidance`` asks for classifier-free guidance on the video."""
+    pe, pm, ne, nm = embeds
+    return {
+        "prompt_embeds": pe, "prompt_attention_mask": pm, "negative_prompt_embeds": ne, "negative_prompt_attention_mask": nm,
+        "reference_conditions": [reference], "conditions": conditions, "reference_downscale_factor": reference_factor,
+        "height": plan.size[1], "width": plan.size[0], "num_frames": plan.frames, "frame_rate": frame_rate,
+        "num_inference_steps": len(sigmas), "sigmas": list(sigmas), "guidance_scale": plan.guidance, "stg_scale": 0.0,
+        "modality_scale": 1.0, "audio_guidance_scale": 1.0, "audio_stg_scale": 0.0, "audio_modality_scale": 1.0,
+        "generator": generator, "output_type": "np", "return_dict": False,
+    }  # fmt: skip
+
+
+def ltx2_encode_kwargs(
+    prompt: str, negative: str, guided: bool, device: Any, dtype: Any
+) -> dict[str, Any]:
+    return {
+        "prompt": prompt, "negative_prompt": negative if guided else None, "do_classifier_free_guidance": guided,
+        "num_videos_per_prompt": 1, "max_sequence_length": 1024, "device": device, "dtype": dtype,
+    }  # fmt: skip
+
+
+def latent_index(frame: int, temporal: int = LTX_TEMPORAL) -> int:
+    """The latent frame an LTX-2 frame condition goes on, for pixel frame ``frame``.  diffusers reads a condition's
+    ``index`` as a *latent* index: latent 0 is frame 0 and latent k >= 1 starts at frame 8 (k - 1) + 1, so frames 0, 1,
+    9, 17 ... are exact and any other goes to the nearest of them."""
+    return 0 if frame <= 0 else round((frame - 1) / temporal) + 1
+
+
+def reference_downscale_factor(lora_file: str | Path) -> int:
+    """How many times smaller than the output an IC-LoRA wants its reference video.  diffusers does not read this by
+    itself: it is the ``reference_downscale_factor`` of the file's safetensors metadata, or "refX" in its name
+    ("ref0.5" -> 2), or 1."""
+    name = Path(lora_file).name
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(lora_file), framework="pt") as f:
+            meta = f.metadata() or {}
+        if "reference_downscale_factor" in meta:
+            return max(1, round(float(meta["reference_downscale_factor"])))
+    except (
+        Exception
+    ):  # an unreadable header: fall back on the name (the loader reports a damaged file itself)
+        pass
+    m = re.search(r"ref(\d*\.\d+|\d+)", name)
+    if m and float(m.group(1)) > 0:
+        return max(1, round(1.0 / float(m.group(1))))
+    return 1
 
 
 def _diffusers() -> Any:
@@ -172,8 +262,11 @@ class Adapter:
         conditioning_scale: float | None = None,
         references: str = "players",
         progress: Progress | None = None,
+        model_repo: str | None = None,
+        control_lora: str | None = None,
     ) -> None:
         self.rt, self.family, self.control = rt, family, control
+        self.model_repo, self.control_lora = model_repo, control_lora
         self.models_dir, self.offline = models_dir, offline
         self.conditioning_scale = conditioning_scale
         self.references = references
@@ -372,17 +465,191 @@ class WanVaceAdapter(Adapter):
         super().unload()
 
 
+class LtxAdapter(Adapter):
+    """LTX-2.5 (distilled) with an IC-LoRA for control.  The pack's skeleton video - the YOLO tracking drawn in the
+    OpenPose style - is the IC-LoRA's reference; the footage's first frame (or the previous clip's last frame, put on the
+    frame it shows) is a frame condition; the prompt is the pack's plus the movement measured from the tracking; how
+    closely the skeletons are followed comes from how well the clip was tracked.  The text encoder (Gemma 4, ~24 GB) is
+    held apart and runs where the plan says, once per prompt."""
+
+    reference_factor = 1
+    image_crf = LTX_IMAGE_CRF
+
+    def load(self, plan: Plan) -> None:
+        d = _diffusers()
+        _need(d, "LTX2InContextPipeline")
+        ltx = _ltx2()
+        repo = self.model_repo or self.family.component("main").repo  # type: ignore[union-attr]
+        self.say(f"loading {self.family.title} ({repo}) ...")
+        pipe = d.LTX2InContextPipeline.from_pretrained(
+            repo, torch_dtype=self.rt.dtype(plan.dtype), prompt_enhancer=None, **self.hub()
+        )  # (the prompt enhancer is an optional second Gemma: never used here, never loaded)
+        lora = self.control_lora_file()
+        self.reference_factor = reference_downscale_factor(lora)
+        self.say(f"control: {lora.name} (reference at 1/{self.reference_factor} of the size)")
+        pipe.load_lora_weights(str(lora), adapter_name="control")
+        # into the weights: no LoRA cost at every step, and the 8-bit storage of the plan applies to it as well
+        pipe.fuse_lora(adapter_names=["control"], lora_scale=1.0)
+        pipe.unload_lora_weights()
+        _check_call(pipe, LTX2_CALL)
+        if plan.steps != len(ltx.DISTILLED_SIGMA_VALUES):
+            self.say(
+                f"note: distilled LTX-2.5 runs its own {len(ltx.DISTILLED_SIGMA_VALUES)}-step schedule; --steps is not used"
+            )
+        self.text_encoder, self.tokenizer = pipe.text_encoder, pipe.tokenizer
+        # the CRF of image conditions follows the text encoder's generation; with the encoder held apart the pipeline
+        # could not tell, so it is decided here, the way diffusers does
+        self.image_crf = ltx.resolve_default_image_crf(self.text_encoder)
+        pipe.register_modules(text_encoder=None, tokenizer=None)
+        self.text_encoder.to("cpu")
+        apply_memory_plan(pipe, plan, self.rt, "transformer")
+        self.pipe, self.ltx = pipe, ltx
+        self.cache = {}
+
+    def control_lora_file(self) -> Path:
+        """The IC-LoRA: a local ``.safetensors`` file, or ``OWNER/REPO/FILE.safetensors`` on Hugging Face (downloaded
+        once, then taken from the cache)."""
+        spec = self.control_lora or "/".join(LTX_CONTROL_LORA)
+        local = Path(spec).expanduser()
+        if local.is_file():
+            return local
+        parts = spec.split("/")
+        if len(parts) < 3 or not spec.endswith(".safetensors"):
+            raise EngineError(
+                f"--control-lora wants a .safetensors file or OWNER/REPO/FILE.safetensors on Hugging Face, not {spec!r}"
+            )
+        from huggingface_hub import hf_hub_download
+
+        return Path(
+            hf_hub_download(
+                "/".join(parts[:2]),
+                "/".join(parts[2:]),
+                cache_dir=self.models_dir,
+                local_files_only=self.offline,
+            )
+        )
+
+    def embeddings(self, prompt: str, negative: str, plan: Plan) -> tuple[Any, Any, Any, Any]:
+        """The prompt's embeddings and attention mask (and the negative's when guided), cached: encoded on the GPU if
+        the plan says it holds the encoder, else on the CPU."""
+        guided = plan.guidance > 1.0
+        key = (prompt, negative if guided else "")
+        if key in self.cache:
+            return self.cache[key]
+        torch, pipe = self.rt.torch, self.pipe
+        on_gpu = plan.text_on == "gpu"
+        device = torch.device(self.rt.device if on_gpu else "cpu")
+        pipe.register_modules(text_encoder=self.text_encoder, tokenizer=self.tokenizer)
+        try:
+            if on_gpu:
+                self.text_encoder.to(device)
+            with torch.no_grad():
+                out = pipe.encode_prompt(
+                    **ltx2_encode_kwargs(
+                        prompt, negative, guided, device, self.rt.dtype(plan.dtype)
+                    )
+                )
+        finally:
+            pipe.register_modules(text_encoder=None, tokenizer=None)
+            if on_gpu:
+                self.text_encoder.to("cpu")
+                self.rt.free()
+        self.cache[key] = tuple(None if x is None else x.to("cpu") for x in out)
+        return self.cache[key]
+
+    def generate(
+        self, job: ClipJob, plan: Plan, control_frames: list[np.ndarray]
+    ) -> list[np.ndarray]:
+        from PIL import Image
+
+        ltx, device = self.ltx, self.rt.device
+        # the pack's prompt, then the movement the tracking measured (the runner's {movement})
+        prompt = " ".join(s for s in (job.prompt.strip(), job.movement) if s)
+        embeds = tuple(
+            None if x is None else x.to(device) for x in self.embeddings(prompt, job.negative, plan)
+        )
+        reference = ltx.LTX2ReferenceCondition(
+            frames=[Image.fromarray(f) for f in control_frames],
+            strength=reference_strength(job.quality, self.conditioning_scale),
+        )
+        conditions = None
+        if job.first_frame is not None and job.first_frame_index < plan.frames:
+            conditions = [
+                ltx.LTX2VideoCondition(
+                    frames=Image.fromarray(
+                        read_image(job.first_frame)
+                    ),  # uint8: it is re-compressed at the CRF
+                    index=latent_index(job.first_frame_index),
+                    strength=1.0,
+                    crf=self.image_crf,
+                )
+            ]
+        with self.rt.inference():
+            video, _audio = self.pipe(
+                **ltx2_kwargs(
+                    plan,
+                    self.rt.generator(job.seed),
+                    embeds,
+                    reference,
+                    conditions,
+                    self.reference_factor,
+                    job.fps,
+                    ltx.DISTILLED_SIGMA_VALUES,
+                )
+            )  # fmt: skip  (LTX-2.5 makes sound with the picture; the replay keeps the picture)
+        return to_uint8(video[0])
+
+    def unload(self) -> None:
+        self.text_encoder = self.tokenizer = None
+        self.cache = {}
+        super().unload()
+
+
+def _ltx2() -> Any:
+    """What the LTX-2.5 adapter needs of ``diffusers.pipelines.ltx2`` (there since diffusers 0.43)."""
+    try:
+        from diffusers.pipelines import ltx2
+        from diffusers.pipelines.ltx2 import utils
+    except ImportError as exc:
+        raise EngineError(
+            f"this diffusers has no LTX-2 pipelines ({exc}): pip install -U 'diffusers>=0.43'"
+        ) from exc
+    missing = [n for n in ("LTX2ReferenceCondition", "LTX2VideoCondition") if not hasattr(ltx2, n)]
+    missing += [
+        n for n in ("DISTILLED_SIGMA_VALUES", "resolve_default_image_crf") if not hasattr(utils, n)
+    ]
+    if missing:
+        raise EngineError(
+            f"the installed diffusers has no {', '.join(missing)}: pip install -U 'diffusers>=0.43'"
+        )
+
+    return SimpleNamespace(
+        LTX2ReferenceCondition=ltx2.LTX2ReferenceCondition,
+        LTX2VideoCondition=ltx2.LTX2VideoCondition,
+        DISTILLED_SIGMA_VALUES=tuple(utils.DISTILLED_SIGMA_VALUES),
+        resolve_default_image_crf=utils.resolve_default_image_crf,
+    )
+
+
 ADAPTERS: dict[str, type[Adapter]] = {
     "animatediff": AnimateDiffAdapter,
     "wan-vace-1.3b": WanVaceAdapter,
     "wan-vace-14b": WanVaceAdapter,
+    "ltx-2.5": LtxAdapter,
 }
 
 __all__ = [
     "ADAPTERS",
+    "LTX2_CALL",
+    "LTX2_CONDITIONS",
+    "LTX2_ENCODE",
     "Adapter",
     "AnimateDiffAdapter",
+    "LtxAdapter",
     "WanVaceAdapter",
     "apply_memory_plan",
+    "latent_index",
+    "ltx2_kwargs",
+    "reference_downscale_factor",
     "to_uint8",
 ]

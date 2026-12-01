@@ -18,12 +18,11 @@ from ...gpu.inventory import GpuReport, detect_gpus
 from ...gpu.probe import ProbeResult, probe_device
 from .adapters import ADAPTERS, Adapter
 from .base import ClipJob, EngineError, Progress, frames_look_blank, read_frames, write_frames
-from .families import FAMILIES, Family, get_family
+from .families import FAMILIES, QUALITY_ORDER, Family, get_family
 from .plan import Hardware, Plan, after_out_of_memory
 from .plan import plan as make_plan
 from .runtime import TorchRuntime, choose_gpu
 
-QUALITY_ORDER = ("wan-vace-14b", "wan-vace-1.3b", "animatediff")  # the best model first
 SPEED_RANK = {"fast": 0, "medium": 1, "very slow": 3, "-": 9}
 CONTROL_PREFERENCE = ("pose", "depth", "proxy", "boxes", "trail")
 MAX_ATTEMPTS = 14
@@ -135,6 +134,8 @@ class LocalEngine:
         adapters: dict[str, type[Adapter]] | None = None,
         ram_gb: float | None = None,
         clock: Callable[[], float] = time.monotonic,
+        model_repo: str | None = None,
+        control_lora: str | None = None,
     ) -> None:
         self.family_key, self.control_wanted, self.gpu_index = family, control, gpu
         self.filters: dict[str, Any] = {
@@ -143,6 +144,7 @@ class LocalEngine:
         self.steps, self.guidance = steps, guidance
         self.models_dir, self.offline, self.probe_wanted = models_dir, offline, probe
         self.references, self.conditioning_scale = references, conditioning_scale
+        self.model_repo, self.control_lora = model_repo, control_lora
         self.say: Progress = progress or (lambda _m: None)
         self.detect = detect or (lambda: detect_gpus(ram_bytes=_total_ram_bytes()))
         self.runtime_factory = runtime_factory
@@ -196,7 +198,7 @@ class LocalEngine:
             fam = get_family(self.family_key)
             plan = make_plan(fam, hw, frames, size, **self.filters)
             if not plan.ok:
-                raise EngineError(self._explain_plan(fam, plan))
+                raise EngineError(self._explain_plan(fam, plan, hw))
         control = pick_control(fam, available, self.control_wanted)
         if self.steps or self.guidance:
             plan = replace(
@@ -206,8 +208,8 @@ class LocalEngine:
             )
         return hw, fam, plan, control
 
-    def _explain_plan(self, fam: Family, plan: Plan) -> str:
-        msg = f"{fam.title} does not fit {self.family_key}: {plan.reason}"
+    def _explain_plan(self, fam: Family, plan: Plan, hw: Hardware) -> str:
+        msg = f"{fam.title} does not fit {hw.name}: {plan.reason}"
         if plan.alternatives:
             msg += f" - this GPU can run: {', '.join(plan.alternatives)}"
         return msg
@@ -260,6 +262,7 @@ class LocalEngine:
         return cls(
             self.rt, self.family, control=self.control, models_dir=self.models_dir, offline=self.offline,
             conditioning_scale=self.conditioning_scale, references=self.references, progress=self.say,
+            model_repo=self.model_repo, control_lora=self.control_lora,
         )  # fmt: skip
 
     def _load(self, plan: Plan) -> None:
@@ -318,6 +321,11 @@ class LocalEngine:
             )
         if isinstance(exc, ImportError) or "no module named" in low:
             return EngineError(f"a package is missing ({text}): pip install 'sportstrack[gpu]'")
+        if "gatedrepo" in type(exc).__name__.lower() or "gated repo" in low:
+            return EngineError(
+                f"the model's files are gated ({text}): accept its licence on its Hugging Face page, log in "
+                "(`huggingface-cli login`, or set HF_TOKEN) and run again"
+            )
         if (
             "localentrynotfound" in type(exc).__name__.lower()
             or "offline" in low

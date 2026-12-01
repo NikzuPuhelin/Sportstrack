@@ -40,7 +40,12 @@ class ClipJob:
         default_factory=dict
     )  # pose, depth, boxes, proxy, trail, topdown, source
     first_frame: Path | None = None
+    first_frame_index: int = (
+        0  # the frame of this clip that `first_frame` shows (a chained one lies on the overlap)
+    )
     references: list[Path] = field(default_factory=list)  # one crop per main player
+    movement: str = ""  # what the tracking measured: the players', the ball's and the camera's movement, in sentences
+    quality: float | None = None  # how well tracked the clip is: clip.json's suitability, 0..1
     values: dict[str, str] = field(
         default_factory=dict
     )  # all the placeholders of a command template
@@ -58,7 +63,10 @@ class ClipJob:
         return cls(
             index=int(values["index"]), name=d.name, seed=int(values["seed"]), frames=int(values["frames"]), fps=float(values["fps"]),
             size=(int(values["width"]), int(values["height"])), prompt=values["prompt"], negative=values.get("negative", ""),
-            out=Path(values["out"]), clip_dir=d, controls=controls, first_frame=Path(first) if first else None, references=refs, values=dict(values),
+            out=Path(values["out"]), clip_dir=d, controls=controls, first_frame=Path(first) if first else None,
+            first_frame_index=int(values.get("first_frame_index") or 0), references=refs,
+            movement=values.get("movement", ""),
+            quality=float(values["suitability"]) if values.get("suitability") else None, values=dict(values),
         )  # fmt: skip
 
 
