@@ -10,8 +10,10 @@ from sportstrack.backend.paths import BackendSettings
 
 
 @pytest.fixture
-def xdg(tmp_path):
-    """An environment whose XDG folders are in ``tmp_path`` (nothing of this machine's home is looked at)."""
+def xdg(tmp_path, monkeypatch):
+    """An environment whose XDG folders are in ``tmp_path`` (nothing of this machine's home is looked at), as
+    Linux and macOS use them - on Windows too, where the program's own folders are under AppData instead."""
+    monkeypatch.setattr(paths, "WINDOWS", False)
     return {
         "XDG_CONFIG_HOME": str(tmp_path / "config"),
         "XDG_DATA_HOME": str(tmp_path / "share"),

@@ -199,8 +199,10 @@ def configure_paths(python_dir: Path, tag: str) -> None:
     """The embeddable Python looks only where its ``._pth`` file says: add ``Lib\\site-packages`` and ``site``
     (which runs ``sitecustomize`` and the ``.pth`` files of the packages)."""
     pth = python_dir / f"python{tag}._pth"
-    pth.write_text(
-        f"python{tag}.zip\r\n.\r\nLib\\site-packages\r\nimport site\r\n", encoding="utf-8"
+    pth.write_text(  # (newline="": the line endings are written as they are, on Windows too)
+        f"python{tag}.zip\r\n.\r\nLib\\site-packages\r\nimport site\r\n",
+        encoding="utf-8",
+        newline="",
     )
 
 
@@ -451,7 +453,9 @@ def write_notices(payload: Path, site_packages: Path, python_dir: Path) -> int:
             python_licence.read_text(encoding="utf-8", errors="replace").strip(),
             "",
         ]
-    (payload / "THIRD-PARTY-NOTICES.txt").write_text("\r\n".join(parts) + "\r\n", encoding="utf-8")
+    (payload / "THIRD-PARTY-NOTICES.txt").write_text(
+        "\r\n".join(parts) + "\r\n", encoding="utf-8", newline=""
+    )
     return count
 
 

@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "opencv-python-headless", "pyyaml"]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "build"]
+dev = ["pytest", "ruff", "build", "Pillow"]  # (Pillow: the video adapters' images and the installer's art)
 viz = ["rerun-sdk"]
 models = ["ultralytics", "sahi"]  # the detection stack: real footage and live tracking (PyTorch comes with it)
 gpu = [  # video models on an NVIDIA GPU (`sportstrack aivideo run --engine local`); install PyTorch first: `sportstrack gpu --install`
