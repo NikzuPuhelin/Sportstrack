@@ -15,13 +15,13 @@ Other ways: [Docker](#docker) - [by hand with pip](#by-hand-with-pip).
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/NikzuPuhelin/ReplayMaster.git
-cd ReplayMaster
+git clone https://github.com/NikzuPuhelin/Sportstrack.git
+cd Sportstrack
 ```
 
 If the repository is private, git asks for your GitHub user name and a
 [personal access token](https://github.com/settings/tokens) as the password - or clone over SSH:
-`git@github.com:NikzuPuhelin/ReplayMaster.git`.
+`git@github.com:NikzuPuhelin/Sportstrack.git`.
 
 ### 2. Run the installer
 
@@ -31,11 +31,12 @@ sudo ./packaging/install.sh       # or for every user: a service that starts at 
 ```
 
 It takes a few minutes (PyTorch is the big download) and sets up, in this order: a Python environment of its own
-(nothing is installed into your system Python), ReplayMaster with the detection stack, the `sportstrack` command on your
+(nothing is installed into your system Python), Sportstrack with the detection stack, the `sportstrack` command on your
 `PATH`, a systemd service, the model files (about 72 MB, each one checked against a checksum) and a readiness check. Then it
 starts the service and prints the address to open. With an NVIDIA GPU it installs the CUDA build of PyTorch that has
 kernels for that GPU ([details](#nvidia-gpu)), otherwise the small CPU build (a few hundred MB). **Running it again is
-how you update**: it keeps your settings.
+how you update**: it keeps your settings, and it takes over an installation from before the project was renamed
+(ReplayMaster): [what moves](docs/backend.md#upgrading-from-replaymaster).
 
 Python or its `venv` module missing? Debian / Ubuntu: `sudo apt-get install -y python3 python3-venv` - Fedora / RHEL:
 `sudo dnf install -y python3` - macOS: `brew install python@3.12`.
@@ -56,15 +57,15 @@ Open **http://localhost:8765** in a browser: the interface (Live, Sessions, Repl
   ([security](docs/backend.md#security)).
 * **`sportstrack: command not found`?** A user install puts the command in `~/.local/bin`: log in again (Debian / Ubuntu
   add that folder to your `PATH` at login), or add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile, or run
-  `~/.local/share/replaymaster/venv/bin/sportstrack`.
+  `~/.local/share/sportstrack/venv/bin/sportstrack`.
 
 ### Installer options
 
 Add them to the installer command (`./packaging/install.sh --help` lists all of them). The service options (`--listen`,
 `--port`, `--sessions`, `--autostart`) are written to the settings file the first time and kept on later runs: to change
-them afterwards edit that file (`~/.config/replaymaster/replaymaster.env`; system install:
-`/etc/replaymaster/replaymaster.env`) and restart the service (`systemctl --user restart replaymaster`; system install:
-`sudo systemctl restart replaymaster`).
+them afterwards edit that file (`~/.config/sportstrack/sportstrack.env`; system install:
+`/etc/sportstrack/sportstrack.env`) and restart the service (`systemctl --user restart sportstrack`; system install:
+`sudo systemctl restart sportstrack`).
 
 | You want | Add |
 |---|---|
@@ -74,7 +75,7 @@ them afterwards edit that file (`~/.config/replaymaster/replaymaster.env`; syste
 | to generate AI video on your GPU | `--video-models` (adds `diffusers` and friends; the video models download on first use, 5 - 50 GB) |
 | the interface reachable from other computers | `--listen 0.0.0.0` (needs a token: made for you), and `--port N` for another port than 8765 |
 | every connected camera and stream tracked by itself | `--autostart` |
-| the recordings and tracking files ("sessions") somewhere else | `--sessions /big/disk/sessions` (default: `~/.local/share/replaymaster/sessions`; system install: `/var/lib/replaymaster/sessions`) |
+| the recordings and tracking files ("sessions") somewhere else | `--sessions /big/disk/sessions` (default: `~/.local/share/sportstrack/sessions`; system install: `/var/lib/sportstrack/sessions`) |
 | the command only, no service | `--no-service` |
 | no detection models (the demo and replaying recordings still work) | `--without-models` |
 | the model files from a folder or a mirror (no direct download) | `--weights-from /folder-or-https-mirror` |
@@ -86,7 +87,7 @@ On a machine with Docker; nothing is installed on the host.
 ```bash
 docker compose up -d --build        # builds the image (CPU PyTorch, model files included) and starts it
 docker compose ps                   # "healthy" = ready
-docker compose exec replaymaster sportstrack token --url --link-host localhost    # the link to open
+docker compose exec sportstrack sportstrack token --url --link-host localhost    # the link to open
 docker compose down                 # stop
 ```
 
@@ -99,7 +100,7 @@ For your own Python environment, for development, or where the installer does no
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install .                      # ReplayMaster and its core dependencies (to develop: pip install -e ".[dev]")
+pip install .                      # Sportstrack and its core dependencies (to develop: pip install -e ".[dev]")
 sportstrack gpu --install          # prints the pip command for the PyTorch build that suits this machine: run it
 pip install ".[models]"            # the detection models (Ultralytics, SAHI): needed for real footage and live tracking
 sportstrack models fetch           # the model files, about 72 MB, each one checked against a checksum
@@ -153,9 +154,9 @@ git pull && ./packaging/install.sh            # update; your settings are kept
 | Symptom | What to do |
 |---|---|
 | `sportstrack: command not found` | add `~/.local/bin` to your `PATH` (step 3) |
-| the interface does not open | `systemctl --user status replaymaster` and `journalctl --user -u replaymaster -n 50` (system install: the same without `--user`) |
+| the interface does not open | `systemctl --user status sportstrack` and `journalctl --user -u sportstrack -n 50` (system install: the same without `--user`) |
 | a user service is not running after a reboot | `loginctl enable-linger $USER` |
-| "address already in use" | another program has port 8765: stop it, or set `REPLAYMASTER_PORT=8800` in the settings file and restart the service (on a first install `--port 8800` does it) |
+| "address already in use" | another program has port 8765: stop it, or set `SPORTSTRACK_PORT=8800` in the settings file and restart the service (on a first install `--port 8800` does it) |
 | the model files cannot be downloaded | copy them from another machine: `sportstrack models fetch --from /folder/with/the/files` |
 | `ImportError: libGL.so.1` | `pip uninstall -y opencv-python opencv-python-headless && pip install opencv-python-headless` (the installer does this itself) |
 | no camera, or "permission denied" | the `video` group, above |
@@ -619,7 +620,7 @@ its data, manage your cameras, streams and video files and tune the tracking - w
 ```bash
 sportstrack gui                      # opens http://localhost:8765 in your browser
 sportstrack gui --app                # as a standalone window (Chromium-based browsers)
-sportstrack gui --install-launcher   # adds ReplayMaster to your Linux application menu
+sportstrack gui --install-launcher   # adds Sportstrack to your Linux application menu
 ```
 
 <p align="center"><img src="docs/images/gui-live.png" alt="Live view: four cameras with the tracking drawn on top, camera health, players and events" width="860"></p>
@@ -641,7 +642,7 @@ sportstrack gui --install-launcher   # adds ReplayMaster to your Linux applicati
 *Frost*, *Amber* and *Lingonberry*; speeds in m/s, km/h or mph; comfortable or compact density. These are kept
 in your browser. The 26 most useful **tracking parameters** (models, confidence, association gate, smoothing,
 event thresholds, threads ...) are plain form controls, validated by the same rules as the CLI, saved on this
-computer (`~/.config/replaymaster/gui.json`) and applied to every session you start from the GUI. Changed values
+computer (`~/.config/sportstrack/gui.json`) and applied to every session you start from the GUI. Changed values
 are marked and can be reset one by one.
 
 <p align="center">
@@ -656,7 +657,7 @@ picture and the camera bar list exactly those, and a stream that goes away or a 
 disappears from all of them by itself and comes back when it does. A session that is running takes in a source that
 connects later (*Connected, not in this session* offers it with one click - or it joins automatically when the session
 started in follow mode) and lets one go with one click. Streams and files you add are saved on this computer
-(`~/.config/replaymaster/gui.json`, readable by you only) and kept out of every page, log and message: a password or token in a
+(`~/.config/sportstrack/gui.json`, readable by you only) and kept out of every page, log and message: a password or token in a
 stream address (`user:password@host`, `?password=...`, `?token=...`) is masked everywhere, and the saved
 addresses are never sent to the browser. Settings has a switch to
 list saved sources that are *not* connected, so they can be managed or removed.
@@ -664,7 +665,7 @@ list saved sources that are *not* connected, so they can be managed or removed.
 **How Replay works.** A recorded take is located on the session timeline by a marker in `tracking.jsonl`, so the
 video, the charts and the data stay in step. The server decodes the video and sends the frame for the current
 time; analysis of the log (statistics, down-sampled chart series, an offset index for exact frame lookup) runs in
-the background the first time a session is opened and is cached in `~/.cache/replaymaster`. When the recording went on in
+the background the first time a session is opened and is cached in `~/.cache/sportstrack`. When the recording went on in
 a new file (the picture changed size because a source joined or left, or recording was switched off and on) every
 file has its own marker and Replay takes each picture from the file that covers that moment. Keyboard: `Space`
 play / pause, `←` / `→` one frame (`Shift` = ten). *Top speed* is smoothed over 0.2 s so a single noisy frame
@@ -683,7 +684,7 @@ from starting sessions), only files inside the sessions folder are ever served -
 name, never by path - and the page carries a strict Content-Security-Policy. The interface needs no internet access: the
 typeface (Inter, SIL Open Font License, bundled with its licence) and every icon ship with it.
 
-`--install-launcher` writes `~/.local/share/applications/replaymaster.desktop` and an icon (no root needed); the
+`--install-launcher` writes `~/.local/share/applications/sportstrack.desktop` and an icon (no root needed); the
 launcher starts the window with `--app --quit-when-closed`, so closing the window also stops the server (unless
 a session is still running).
 
@@ -764,7 +765,7 @@ src/sportstrack/
   gui/          app (secure local server), manager (runs sessions), library (replay data), prefs (personal settings,
                 saved sources),
                 launch (CLI + launcher), static/ (the Nordic front end: no framework, bundled Inter font)
-  backend/      paths (standard folders, REPLAYMASTER_* settings), weights (verified model downloads), doctor (readiness
+  backend/      paths (standard folders, SPORTSTRACK_* settings), weights (verified model downloads), doctor (readiness
                 checks), serve (headless server, access token, autostart), service (systemd), cli (serve, doctor, health,
                 models, service, token)
   gpu/          NVIDIA GPUs: inventory (nvidia-smi / PyTorch), architecture table, which PyTorch build runs on them, probe, cli

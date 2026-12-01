@@ -24,10 +24,10 @@ def store(tmp_path):
 def test_defaults_and_xdg_locations(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "k"))
-    assert config_dir() == tmp_path / "c" / "replaymaster"
-    assert cache_dir() == tmp_path / "k" / "replaymaster"
+    assert config_dir() == tmp_path / "c" / "sportstrack"
+    assert cache_dir() == tmp_path / "k" / "sportstrack"
     s = PrefsStore(default_sessions_dir=tmp_path / "s")
-    assert s.path == tmp_path / "c" / "replaymaster" / "gui.json"
+    assert s.path == tmp_path / "c" / "sportstrack" / "gui.json"
     snap = s.snapshot()
     assert snap["sessions_dir"] == str((tmp_path / "s").resolve())
     assert snap["start"]["source"] == "demo" and snap["start"]["record_overlay"] is True

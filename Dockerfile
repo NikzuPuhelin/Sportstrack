@@ -1,15 +1,15 @@
 # syntax=docker/dockerfile:1
 #
-# ReplayMaster backend as a container.
+# Sportstrack backend as a container.
 #
 #   docker compose up -d                       (see docker-compose.yml: volumes, cameras, the access token)
-#   docker build -t replaymaster .             CPU-only PyTorch (a ~1 GB image); the model files are baked in
-#   docker build -t replaymaster --build-arg TORCH_INDEX= .            the default PyTorch build (CUDA; several GB)
-#   docker build -t replaymaster --build-arg BAKE_MODELS=0 .           leave the model files out (a volume holds them)
-#   docker build -t replaymaster --build-arg EXTRAS= --build-arg REQUIRE_MODELS=0 .   no detection stack: demo and replay only
+#   docker build -t sportstrack .             CPU-only PyTorch (a ~1 GB image); the model files are baked in
+#   docker build -t sportstrack --build-arg TORCH_INDEX= .            the default PyTorch build (CUDA; several GB)
+#   docker build -t sportstrack --build-arg BAKE_MODELS=0 .           leave the model files out (a volume holds them)
+#   docker build -t sportstrack --build-arg EXTRAS= --build-arg REQUIRE_MODELS=0 .   no detection stack: demo and replay only
 #
 # The container runs as an unprivileged user, listens on 0.0.0.0:8765 (so it always has an access token: kept in
-# /data/config/token, or given as REPLAYMASTER_TOKEN) and keeps everything it writes in /data.
+# /data/config/token, or given as SPORTSTRACK_TOKEN) and keeps everything it writes in /data.
 
 ARG PYTHON_VERSION=3.12
 FROM python:${PYTHON_VERSION}-slim
@@ -48,24 +48,24 @@ RUN if [ -n "$EXTRAS" ] && [ -n "$TORCH_INDEX" ]; then \
  && rm -rf /src
 
 # an unprivileged user; the cameras are reached through the `video` group (compose: group_add)
-RUN groupadd --system --gid 10001 replaymaster \
- && useradd --system --uid 10001 --gid replaymaster --groups video \
-        --home-dir /data --no-create-home --shell /usr/sbin/nologin replaymaster \
- && mkdir -p /data /opt/replaymaster/models \
- && chown replaymaster:replaymaster /data /opt/replaymaster/models
+RUN groupadd --system --gid 10001 sportstrack \
+ && useradd --system --uid 10001 --gid sportstrack --groups video \
+        --home-dir /data --no-create-home --shell /usr/sbin/nologin sportstrack \
+ && mkdir -p /data /opt/sportstrack/models \
+ && chown sportstrack:sportstrack /data /opt/sportstrack/models
 
-ENV REPLAYMASTER_HOST=0.0.0.0 \
-    REPLAYMASTER_PORT=8765 \
-    REPLAYMASTER_DATA_DIR=/data \
-    REPLAYMASTER_CONFIG_DIR=/data/config \
-    REPLAYMASTER_CACHE_DIR=/data/cache \
-    REPLAYMASTER_SESSIONS_DIR=/data/sessions \
-    REPLAYMASTER_MODELS_DIR=/opt/replaymaster/models
+ENV SPORTSTRACK_HOST=0.0.0.0 \
+    SPORTSTRACK_PORT=8765 \
+    SPORTSTRACK_DATA_DIR=/data \
+    SPORTSTRACK_CONFIG_DIR=/data/config \
+    SPORTSTRACK_CACHE_DIR=/data/cache \
+    SPORTSTRACK_SESSIONS_DIR=/data/sessions \
+    SPORTSTRACK_MODELS_DIR=/opt/sportstrack/models
 
 # ready (/readyz) only when the models are in place; 0 for a backend that only runs the demo and replays recordings
-ENV REPLAYMASTER_REQUIRE_MODELS=${REQUIRE_MODELS}
+ENV SPORTSTRACK_REQUIRE_MODELS=${REQUIRE_MODELS}
 
-USER replaymaster
+USER sportstrack
 RUN if [ -n "$EXTRAS" ] && [ "$BAKE_MODELS" = "1" ]; then sportstrack models fetch; fi
 
 VOLUME ["/data"]

@@ -10,7 +10,7 @@ tracking was developed with.
 * ``sportstrack models list``     what is there and what is missing
 * ``sportstrack models fetch``    download (the defaults, or the names given)
 * ``sportstrack models verify``   check what is there against the list
-* offline: ``sportstrack models fetch --from /some/folder`` copies from a folder, ``REPLAYMASTER_MODELS_URL``
+* offline: ``sportstrack models fetch --from /some/folder`` copies from a folder, ``SPORTSTRACK_MODELS_URL``
   points the download at a mirror inside your network.  A file is never used before it matches.
 """
 
@@ -156,7 +156,7 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 def _base(source: str | None) -> str:
-    """Where to get files from: ``source`` (a folder or URL), else ``REPLAYMASTER_MODELS_URL``, else the release."""
+    """Where to get files from: ``source`` (a folder or URL), else ``SPORTSTRACK_MODELS_URL``, else the release."""
     base = source or paths.env("MODELS_URL") or RELEASE_URL
     return base if base.endswith(("/", os.sep)) else base + "/"
 
@@ -174,7 +174,7 @@ def fetch(
 
     The file is written under a temporary name and only moved into place once its size and SHA-256 match, so
     a broken download is never left behind to be used.  ``source`` is a folder or an ``http(s)`` URL
-    (default: the official release, or ``REPLAYMASTER_MODELS_URL``).  A file that is already there and
+    (default: the official release, or ``SPORTSTRACK_MODELS_URL``).  A file that is already there and
     correct is left alone (``force`` fetches it again)."""
     info = MANIFEST.get(name)
     if info is None:
@@ -206,7 +206,7 @@ def fetch(
         digest = hashlib.sha256()
         if base.startswith(("http://", "https://")):
             # (an http mirror is fine: what arrives is checked against the checksum before it is used)
-            request = urllib.request.Request(base + name, headers={"User-Agent": "replaymaster"})
+            request = urllib.request.Request(base + name, headers={"User-Agent": "sportstrack"})
             try:
                 with (
                     urllib.request.urlopen(

@@ -1,6 +1,6 @@
 """The backend: what it takes to run the tracking engine and its server unattended.
 
-* :mod:`.paths`   where things live, and the settings read from ``REPLAYMASTER_*`` variables
+* :mod:`.paths`   where things live, and the settings read from ``SPORTSTRACK_*`` variables
 * :mod:`.weights` the model weights: a checked list, verified downloads, lookup
 * :mod:`.doctor`  readiness checks (``sportstrack doctor``, ``/readyz``)
 * :mod:`.serve`   the headless server (``sportstrack serve``)

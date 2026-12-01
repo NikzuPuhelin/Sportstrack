@@ -92,11 +92,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose config --quiet
       - name: Build (without the detection stack, so it is quick)
-        run: docker build -t replaymaster:ci --build-arg EXTRAS= --build-arg REQUIRE_MODELS=0 .
+        run: docker build -t sportstrack:ci --build-arg EXTRAS= --build-arg REQUIRE_MODELS=0 .
       - name: It runs, is healthy and stops cleanly
         run: |
-          docker run -d --name rm -p 8765:8765 replaymaster:ci
-          docker exec rm sportstrack health --wait 60 --ready
+          docker run -d --name sportstrack -p 8765:8765 sportstrack:ci
+          docker exec sportstrack sportstrack health --wait 60 --ready
           curl -fsS http://127.0.0.1:8765/healthz
-          docker stop -t 45 rm
-          test "$(docker inspect -f '{{.State.ExitCode}}' rm)" = 0
+          docker stop -t 45 sportstrack
+          test "$(docker inspect -f '{{.State.ExitCode}}' sportstrack)" = 0

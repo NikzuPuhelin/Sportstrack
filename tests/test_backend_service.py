@@ -15,7 +15,7 @@ from sportstrack.backend.paths import BackendSettings
 from sportstrack.backend.serve import parse_env_file
 from sportstrack.backend.service import ServiceError, ServiceSpec
 
-COMMAND = ["/opt/replaymaster/bin/sportstrack"]
+COMMAND = ["/opt/sportstrack/bin/sportstrack"]
 
 
 def spec(tmp_path, scope="user", **kw):
@@ -27,13 +27,23 @@ def spec(tmp_path, scope="user", **kw):
 def system_root(tmp_path, monkeypatch):
     """The system service's folders moved into ``tmp_path`` (and chown made harmless)."""
     root = tmp_path / "root"
-    monkeypatch.setattr(service, "SYSTEM_UNIT", root / "etc/systemd/system/replaymaster.service")
-    monkeypatch.setattr(service, "SYSTEM_ENV", root / "etc/replaymaster/replaymaster.env")
-    monkeypatch.setattr(service, "SYSTEM_STATE", root / "var/lib/replaymaster")
-    monkeypatch.setattr(service, "SYSTEM_CACHE", root / "var/cache/replaymaster")
+    monkeypatch.setattr(service, "SYSTEM_UNIT", root / "etc/systemd/system/sportstrack.service")
+    monkeypatch.setattr(service, "SYSTEM_ENV", root / "etc/sportstrack/sportstrack.env")
+    monkeypatch.setattr(service, "SYSTEM_STATE", root / "var/lib/sportstrack")
+    monkeypatch.setattr(service, "SYSTEM_CACHE", root / "var/cache/sportstrack")
+    # and those of the service of the old name
+    monkeypatch.setattr(
+        service, "LEGACY_SYSTEM_UNIT", root / "etc/systemd/system/replaymaster.service"
+    )
+    monkeypatch.setattr(service, "LEGACY_SYSTEM_ENV", root / "etc/replaymaster/replaymaster.env")
+    monkeypatch.setattr(service, "LEGACY_SYSTEM_STATE", root / "var/lib/replaymaster")
+    monkeypatch.setattr(service, "LEGACY_SYSTEM_CACHE", root / "var/cache/replaymaster")
     chowned = []
     monkeypatch.setattr(
         shutil, "chown", lambda path, user=None, group=None: chowned.append((path, user, group))
+    )
+    monkeypatch.setattr(
+        service, "_chown_tree", lambda path, user: chowned.append((path, user, "tree"))
     )
     return root, chowned
 
@@ -69,11 +79,11 @@ def test_the_system_unit(tmp_path):
     )
     lines = text.splitlines()
     for expected in (
-        "ExecStart=/opt/replaymaster/bin/sportstrack serve",
-        "User=replaymaster",
+        "ExecStart=/opt/sportstrack/bin/sportstrack serve",
+        "User=sportstrack",
         "SupplementaryGroups=video",  # (cameras)
-        "EnvironmentFile=-/etc/replaymaster/replaymaster.env",
-        "StateDirectory=replaymaster",
+        "EnvironmentFile=-/etc/sportstrack/sportstrack.env",
+        "StateDirectory=sportstrack",
         "TimeoutStopSec=45",  # (a running session is finished properly)
         "KillSignal=SIGTERM",
         "Restart=on-failure",
@@ -93,10 +103,10 @@ def test_the_system_unit(tmp_path):
 def test_the_user_unit_runs_as_the_user_and_is_not_sandboxed_into_trouble(tmp_path):
     text = service.build_unit(spec(tmp_path, "user"))
     lines = text.splitlines()
-    assert f"EnvironmentFile=-{tmp_path}/home/.config/replaymaster/replaymaster.env" in lines
+    assert f"EnvironmentFile=-{tmp_path}/home/.config/sportstrack/sportstrack.env" in lines
     assert "WantedBy=default.target" in lines and "NoNewPrivileges=yes" in lines
     for absent in (
-        "User=replaymaster",
+        "User=sportstrack",
         "ProtectSystem=strict",
         "DevicePolicy=closed",
         "StateDirectory",
@@ -128,9 +138,9 @@ def test_the_settings_file_is_what_the_backend_reads(tmp_path):
     settings = BackendSettings.from_env(values)  # (no setting is misspelled or malformed)
     assert (settings.host, settings.port, settings.autostart) == ("0.0.0.0", 9000, True)
     assert settings.sessions_dir == s.state_dir / "sessions"
-    assert values["REPLAYMASTER_DATA_DIR"] == str(s.state_dir)
-    assert values["REPLAYMASTER_MODELS_DIR"] == str(s.state_dir / "models")
-    assert values["REPLAYMASTER_CONFIG_DIR"] == str(s.config_dir)
+    assert values["SPORTSTRACK_DATA_DIR"] == str(s.state_dir)
+    assert values["SPORTSTRACK_MODELS_DIR"] == str(s.state_dir / "models")
+    assert values["SPORTSTRACK_CONFIG_DIR"] == str(s.config_dir)
     assert "sportstrack token --url --env-file" in env_file.read_text()  # how to get the link
 
 
@@ -138,17 +148,15 @@ def test_the_defaults_are_this_machine_only_and_not_autostarting(tmp_path):
     values = parse_env_file_from_text(tmp_path, service.build_env(spec(tmp_path)))
     settings = BackendSettings.from_env(values)
     assert (settings.host, settings.port, settings.autostart) == ("127.0.0.1", 8765, False)
-    assert "REPLAYMASTER_AUTOSTART" not in values  # (only as a comment)
+    assert "SPORTSTRACK_AUTOSTART" not in values  # (only as a comment)
 
 
 def test_extra_settings_are_added(tmp_path):
     values = parse_env_file_from_text(
         tmp_path,
-        service.build_env(
-            spec(tmp_path, extra_env={"REPLAYMASTER_MODELS_URL": "http://mirror/m/"})
-        ),
+        service.build_env(spec(tmp_path, extra_env={"SPORTSTRACK_MODELS_URL": "http://mirror/m/"})),
     )
-    assert values["REPLAYMASTER_MODELS_URL"] == "http://mirror/m/"
+    assert values["SPORTSTRACK_MODELS_URL"] == "http://mirror/m/"
 
 
 def parse_env_file_from_text(tmp_path, text):
@@ -171,10 +179,10 @@ def test_install_for_the_user(tmp_path):
     done = service.install(s, run=run)
     assert s.unit_path.read_text() == service.build_unit(s)
     assert stat.S_IMODE(s.env_path.stat().st_mode) == 0o600
-    assert "REPLAYMASTER_PORT=8765" in s.env_path.read_text()
+    assert "SPORTSTRACK_PORT=8765" in s.env_path.read_text()
     assert run.calls == [
         ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "replaymaster"],
+        ["systemctl", "--user", "enable", "sportstrack"],
     ]
     assert any("starts when you log in" in line for line in done)
 
@@ -182,7 +190,7 @@ def test_install_for_the_user(tmp_path):
 def test_install_and_start_now(tmp_path):
     run = Runner()
     service.install(spec(tmp_path), start=True, run=run)
-    assert run.calls[-1] == ["systemctl", "--user", "restart", "replaymaster"]
+    assert run.calls[-1] == ["systemctl", "--user", "restart", "sportstrack"]
     run = Runner()
     service.install(spec(tmp_path), enable=False, run=run)
     assert not run.ran("enable") and not run.ran("restart")
@@ -191,10 +199,10 @@ def test_install_and_start_now(tmp_path):
 def test_installing_again_updates_the_unit_and_keeps_your_settings(tmp_path):
     s = spec(tmp_path)
     service.install(s, run=Runner())
-    s.env_path.write_text("REPLAYMASTER_PORT=1234\n")  # edited by hand
+    s.env_path.write_text("SPORTSTRACK_PORT=1234\n")  # edited by hand
     s.unit_path.write_text("old")
     done = service.install(s, run=Runner())
-    assert s.env_path.read_text() == "REPLAYMASTER_PORT=1234\n"
+    assert s.env_path.read_text() == "SPORTSTRACK_PORT=1234\n"
     assert s.unit_path.read_text() == service.build_unit(s)
     assert any("kept your settings" in line for line in done)
 
@@ -215,26 +223,26 @@ def test_install_the_system_service(tmp_path, system_root):
         stat.S_IMODE(service.SYSTEM_ENV.stat().st_mode) == 0o640
     )  # (the group may read it, not others)
     useradd = next(call for call in run.calls if call[0] == "useradd")
-    assert "--system" in useradd and useradd[-1] == "replaymaster"
+    assert "--system" in useradd and useradd[-1] == "sportstrack"
     assert useradd[useradd.index("--groups") + 1] == "video"  # (so it may open the cameras)
     assert "/usr/sbin/nologin" in useradd
     assert run.calls[-3:] == [
         ["systemctl", "daemon-reload"],
-        ["systemctl", "enable", "replaymaster"],
-        ["systemctl", "restart", "replaymaster"],
+        ["systemctl", "enable", "sportstrack"],
+        ["systemctl", "restart", "sportstrack"],
     ]
     for folder in (s.state_dir, s.sessions, s.config_dir, s.cache_dir):
-        assert folder.is_dir() and (folder, "replaymaster", "replaymaster") in chowned
+        assert folder.is_dir() and (folder, "sportstrack", "sportstrack") in chowned
     assert (
         service.SYSTEM_ENV,
         None,
-        "replaymaster",
+        "sportstrack",
     ) in chowned  # (readable by the service user's group)
-    assert "created the user replaymaster" in done and any("starts at boot" in d for d in done)
+    assert "created the user sportstrack" in done and any("starts at boot" in d for d in done)
 
 
 def test_an_existing_service_user_is_left_alone(tmp_path, system_root):
-    run = Runner({"getent passwd": (0, "replaymaster:x:999:", "")})
+    run = Runner({"getent passwd": (0, "sportstrack:x:999:", "")})
     service.install(spec(tmp_path, "system"), run=run, is_root=lambda: True)
     assert not run.ran("useradd")
     run = Runner()
@@ -263,7 +271,7 @@ def test_uninstall_removes_the_unit_and_keeps_the_settings(tmp_path):
     run = Runner()
     done = service.uninstall(s, run=run)
     assert not s.unit_path.exists() and s.env_path.exists()
-    assert ["systemctl", "--user", "disable", "--now", "replaymaster"] in run.calls
+    assert ["systemctl", "--user", "disable", "--now", "sportstrack"] in run.calls
     assert done == [f"removed {s.unit_path}"]
 
 
@@ -311,7 +319,7 @@ def test_status(tmp_path):
 def test_service_print_shows_both_files_and_writes_nothing(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    for var in ("REPLAYMASTER_PORT", "REPLAYMASTER_HOST", "REPLAYMASTER_AUTOSTART"):
+    for var in ("SPORTSTRACK_PORT", "SPORTSTRACK_HOST", "SPORTSTRACK_AUTOSTART"):
         monkeypatch.delenv(var, raising=False)
     code = cli.main(
         [
@@ -322,14 +330,14 @@ def test_service_print_shows_both_files_and_writes_nothing(tmp_path, capsys, mon
     out = capsys.readouterr().out
     assert code == 0
     for expected in (
-        "# /etc/systemd/system/replaymaster.service",
+        "# /etc/systemd/system/sportstrack.service",
         "ExecStart=",
         "ReadWritePaths=-/srv/replay/sessions",
-        "# /etc/replaymaster/replaymaster.env",
-        "REPLAYMASTER_HOST=0.0.0.0",
-        "REPLAYMASTER_PORT=9000",
-        "REPLAYMASTER_AUTOSTART=1",
-        "REPLAYMASTER_SESSIONS_DIR=/srv/replay/sessions",
+        "# /etc/sportstrack/sportstrack.env",
+        "SPORTSTRACK_HOST=0.0.0.0",
+        "SPORTSTRACK_PORT=9000",
+        "SPORTSTRACK_AUTOSTART=1",
+        "SPORTSTRACK_SESSIONS_DIR=/srv/replay/sessions",
     ):
         assert expected in out, expected
     assert list(tmp_path.iterdir()) == []  # nothing written
@@ -372,7 +380,7 @@ def test_service_command_reports_errors(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(service, "install", refuse)
     assert cli.main(["service", "install", "--system"]) == 1
     assert "error: installing the system service needs root" in capsys.readouterr().err
-    monkeypatch.setenv("REPLAYMASTER_PORT", "eighty")
+    monkeypatch.setenv("SPORTSTRACK_PORT", "eighty")
     assert cli.main(["service", "print", "--user"]) == 2
 
 
@@ -384,7 +392,7 @@ def test_service_command_reports_errors(tmp_path, capsys, monkeypatch):
 )
 @pytest.mark.parametrize("scope", ["system", "user"])
 def test_systemd_accepts_the_unit(tmp_path, scope):
-    unit = tmp_path / "replaymaster.service"
+    unit = tmp_path / "sportstrack.service"
     unit.write_text(
         service.build_unit(spec(tmp_path, scope, command=[sys.executable, "-m", "sportstrack"]))
     )
@@ -425,6 +433,205 @@ def test_python_dash_m_sportstrack_runs_the_same_cli(tmp_path):
         text=True,
         cwd=tmp_path,
         timeout=60,
-        env={"PATH": "/usr/bin:/bin", "REPLAYMASTER_MODELS_DIR": str(tmp_path / "m")},
+        env={"PATH": "/usr/bin:/bin", "SPORTSTRACK_MODELS_DIR": str(tmp_path / "m")},
     )
     assert result.stdout.strip() == str(tmp_path / "m")
+
+
+# ------------------------------------------------------------------------------- the service of the old name
+
+
+def legacy_user_install(home):
+    """What a user installation of the project's old name (ReplayMaster) left in ``home``; returns its unit file."""
+    unit = home / ".config/systemd/user/replaymaster.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\nDescription=ReplayMaster tracking backend\n")
+    config = home / ".config/replaymaster"
+    config.mkdir(parents=True)
+    data = home / ".local/share/replaymaster"
+    (config / "replaymaster.env").write_text(
+        "# ReplayMaster backend settings - read by systemd when the service starts.\n"
+        "# Change a value, then: systemctl --user restart replaymaster\n"
+        "REPLAYMASTER_HOST=0.0.0.0\n"
+        "REPLAYMASTER_PORT=9000\n"
+        f"REPLAYMASTER_CONFIG_DIR={config}\n"
+        f"REPLAYMASTER_DATA_DIR={data}\n"
+        f"REPLAYMASTER_MODELS_DIR={data / 'models'}\n"
+        f"REPLAYMASTER_SESSIONS_DIR={home / 'recordings/replaymaster-2025'}\n"
+        "# REPLAYMASTER_TOKEN=\n"
+    )
+    (config / "gui.json").write_text("{}")
+    (config / "token").write_text("secret")
+    for sub in ("models", "sessions", "venv/bin"):
+        (data / sub).mkdir(parents=True)
+    (data / "models/yolov8s.pt").write_bytes(b"weights")
+    (home / ".cache/replaymaster/analysis").mkdir(parents=True)
+    return unit
+
+
+def test_installing_the_service_takes_over_the_one_of_the_old_name(tmp_path):
+    home = tmp_path / "home"
+    old_unit = legacy_user_install(home)
+    run = Runner()
+    done = service.install(spec(tmp_path), run=run)
+    # the old service is stopped and gone before the new one is enabled: one service, not two on one port
+    stop = run.calls.index(["systemctl", "--user", "disable", "--now", "replaymaster"])
+    assert stop < run.calls.index(["systemctl", "--user", "enable", "sportstrack"])
+    assert not old_unit.exists() and (home / ".config/systemd/user/sportstrack.service").exists()
+    # its settings: the variables renamed, the folders that moved changed, a folder of your own kept as it is
+    env_file = home / ".config/sportstrack/sportstrack.env"
+    values = parse_env_file(env_file)
+    assert values == {
+        "SPORTSTRACK_HOST": "0.0.0.0",
+        "SPORTSTRACK_PORT": "9000",
+        "SPORTSTRACK_CONFIG_DIR": str(home / ".config/sportstrack"),
+        "SPORTSTRACK_DATA_DIR": str(home / ".local/share/sportstrack"),
+        "SPORTSTRACK_MODELS_DIR": str(home / ".local/share/sportstrack/models"),
+        "SPORTSTRACK_SESSIONS_DIR": str(home / "recordings/replaymaster-2025"),
+    }
+    text = env_file.read_text()
+    assert "systemctl --user restart sportstrack" in text and "# SPORTSTRACK_TOKEN=" in text
+    assert "ReplayMaster" not in text and stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    assert BackendSettings.from_env(values).port == 9000
+    # its files moved; its Python environment is left for the installer, which removes it
+    assert (home / ".config/sportstrack/token").read_text() == "secret"
+    assert (home / ".config/sportstrack/gui.json").is_file()
+    assert (home / ".local/share/sportstrack/models/yolov8s.pt").read_bytes() == b"weights"
+    assert (home / ".local/share/sportstrack/sessions").is_dir()
+    assert (home / ".cache/sportstrack/analysis").is_dir()
+    assert [p.name for p in (home / ".local/share/replaymaster").iterdir()] == ["venv"]
+    assert (
+        not (home / ".config/replaymaster").exists() and not (home / ".cache/replaymaster").exists()
+    )
+    assert any("stopped and removed the service of the old name" in line for line in done)
+    assert any("carried your settings over" in line for line in done)
+
+
+def test_with_nothing_of_the_old_name_there_is_nothing_to_take_over(tmp_path):
+    run = Runner()
+    assert service.replace_legacy(spec(tmp_path), run=run) == [] and run.calls == []
+
+
+def test_settings_of_the_new_name_win_and_nothing_is_overwritten(tmp_path):
+    home = tmp_path / "home"
+    legacy_user_install(home)
+    mine = home / ".config/sportstrack/sportstrack.env"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("SPORTSTRACK_PORT=8800\n")
+    (home / ".config/sportstrack/token").write_text("new")
+    done = service.replace_legacy(spec(tmp_path), run=Runner())
+    assert mine.read_text() == "SPORTSTRACK_PORT=8800\n"
+    # the old settings stay where they were, to compare; a file the new folder has already is not replaced
+    assert (home / ".config/replaymaster/replaymaster.env").is_file()
+    assert (home / ".config/sportstrack/token").read_text() == "new"
+    assert (home / ".config/replaymaster/token").read_text() == "secret"
+    assert (home / ".config/sportstrack/gui.json").is_file()  # (what is not there yet still moves)
+    assert any("left token in" in line for line in done)
+
+
+def test_the_system_service_of_the_old_name_is_taken_over(tmp_path, system_root):
+    _, chowned = system_root
+    old_unit = service.LEGACY_SYSTEM_UNIT
+    old_unit.parent.mkdir(parents=True)
+    old_unit.write_text("[Unit]\n")
+    dropins = Path(f"{old_unit}.d")
+    dropins.mkdir()
+    (dropins / "override.conf").write_text(
+        f"[Service]\nReadWritePaths={service.LEGACY_SYSTEM_STATE}/sessions\n"
+        "Environment=REPLAYMASTER_LOG_LEVEL=debug\n"
+    )
+    service.LEGACY_SYSTEM_ENV.parent.mkdir(parents=True)
+    service.LEGACY_SYSTEM_ENV.write_text(
+        f"REPLAYMASTER_DATA_DIR={service.LEGACY_SYSTEM_STATE}\n"
+        f"REPLAYMASTER_SESSIONS_DIR={service.LEGACY_SYSTEM_STATE}/sessions\n"
+    )
+    for sub in ("config", "models", "sessions"):
+        (service.LEGACY_SYSTEM_STATE / sub).mkdir(parents=True)
+    (service.LEGACY_SYSTEM_STATE / "config/token").write_text("secret")
+    (service.LEGACY_SYSTEM_CACHE / "analysis").mkdir(parents=True)
+    run = Runner()
+    done = service.install(spec(tmp_path, "system"), run=run, is_root=lambda: True)
+    assert ["systemctl", "disable", "--now", "replaymaster"] in run.calls and not old_unit.exists()
+    assert parse_env_file(service.SYSTEM_ENV) == {
+        "SPORTSTRACK_DATA_DIR": str(service.SYSTEM_STATE),
+        "SPORTSTRACK_SESSIONS_DIR": f"{service.SYSTEM_STATE}/sessions",
+    }
+    assert not service.LEGACY_SYSTEM_ENV.parent.exists()  # /etc/replaymaster: emptied, so gone
+    assert (service.SYSTEM_STATE / "config/token").read_text() == "secret"
+    assert (service.SYSTEM_CACHE / "analysis").is_dir()
+    assert not service.LEGACY_SYSTEM_STATE.exists() and not service.LEGACY_SYSTEM_CACHE.exists()
+    # your drop-ins come along, pointed at the new folders
+    assert (Path(f"{service.SYSTEM_UNIT}.d") / "override.conf").read_text() == (
+        f"[Service]\nReadWritePaths={service.SYSTEM_STATE}/sessions\n"
+        "Environment=SPORTSTRACK_LOG_LEVEL=debug\n"
+    )
+    # what moved belongs to the new service user, who may read its settings; the old user is not needed
+    assert (service.SYSTEM_STATE, "sportstrack", "tree") in chowned
+    assert (service.SYSTEM_CACHE, "sportstrack", "tree") in chowned
+    assert (service.SYSTEM_ENV, None, "sportstrack") in chowned
+    assert any("sudo userdel replaymaster" in line for line in done)
+
+
+def test_a_sessions_folder_the_old_service_user_owned_is_given_to_the_new_one(
+    tmp_path, system_root, monkeypatch
+):
+    _, chowned = system_root
+    mine, theirs = tmp_path / "srv/recordings", tmp_path / "srv/shared"
+    mine.mkdir(parents=True)
+    theirs.mkdir(parents=True)
+    service.LEGACY_SYSTEM_ENV.parent.mkdir(parents=True)
+    monkeypatch.setattr(service, "_owner", lambda path: "replaymaster" if path == mine else "coach")
+    service.LEGACY_SYSTEM_ENV.write_text(f"REPLAYMASTER_SESSIONS_DIR={mine}\n")
+    done = service.replace_legacy(spec(tmp_path, "system"), run=Runner(), is_root=lambda: True)
+    assert (mine, "sportstrack", "tree") in chowned and any(f"gave {mine}" in line for line in done)
+    assert parse_env_file(service.SYSTEM_ENV) == {"SPORTSTRACK_SESSIONS_DIR": str(mine)}
+    # a folder someone else owns is left alone
+    service.SYSTEM_ENV.write_text(f"SPORTSTRACK_SESSIONS_DIR={theirs}\n")
+    chowned.clear()
+    service.LEGACY_SYSTEM_ENV.parent.mkdir(
+        parents=True
+    )  # (emptied and removed by the first take-over)
+    service.LEGACY_SYSTEM_ENV.write_text(f"REPLAYMASTER_SESSIONS_DIR={theirs}\n")
+    service.replace_legacy(spec(tmp_path, "system"), run=Runner(), is_root=lambda: True)
+    assert not any(entry[0] == theirs for entry in chowned)
+
+
+def test_taking_files_over_never_follows_a_link_out_of_them(tmp_path, monkeypatch):
+    grp = pytest.importorskip("grp")
+    pwd = pytest.importorskip("pwd")
+    import os
+    from types import SimpleNamespace
+
+    tree = tmp_path / "state"
+    (tree / "models").mkdir(parents=True)
+    outside = tmp_path / "shadow"
+    outside.write_text("not theirs")
+    (tree / "models" / "link").symlink_to(outside)
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=4242))
+    monkeypatch.setattr(grp, "getgrnam", lambda name: SimpleNamespace(gr_gid=4343))
+    calls = []
+    monkeypatch.setattr(
+        os,
+        "chown",
+        lambda path, uid, gid, *, follow_symlinks=True: calls.append(
+            (str(path), uid, gid, follow_symlinks)
+        ),
+    )
+    service._chown_tree(tree, "sportstrack")
+    assert sorted(c[0] for c in calls) == sorted(
+        map(str, (tree, tree / "models", tree / "models/link"))
+    )
+    assert all(c[1:] == (4242, 4343, False) for c in calls)
+
+
+def test_uninstall_also_removes_a_service_of_the_old_name_that_was_never_replaced(tmp_path):
+    home = tmp_path / "home"
+    old_unit = legacy_user_install(home)
+    run = Runner()
+    done = service.uninstall(spec(tmp_path), purge=True, run=run)
+    assert ["systemctl", "--user", "disable", "--now", "replaymaster"] in run.calls
+    assert not old_unit.exists() and not (home / ".config/replaymaster/replaymaster.env").exists()
+    assert any("(the old name)" in line for line in done)
+    assert (
+        home / ".local/share/replaymaster/models/yolov8s.pt"
+    ).exists()  # data is never deleted by it

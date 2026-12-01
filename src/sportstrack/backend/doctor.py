@@ -104,7 +104,7 @@ class Report:
         )
         width = max((len(c.id) for c in self.checks), default=0)
         lines = [
-            f"ReplayMaster backend check - sportstrack {__version__}, Python {platform.python_version()}, "
+            f"Sportstrack backend check - sportstrack {__version__}, Python {platform.python_version()}, "
             f"{platform.system()} {platform.machine()}",
             "",
         ]
@@ -556,7 +556,7 @@ def check_storage(ctx: Context) -> Check:
     if not ok:
         return Check(
             "storage", "Storage", FAIL, f"cannot write sessions to {sessions}", detail=where,
-            fix=f"make it writable (sudo install -d -o $USER {sessions}) or choose another with --sessions / REPLAYMASTER_SESSIONS_DIR",
+            fix=f"make it writable (sudo install -d -o $USER {sessions}) or choose another with --sessions / SPORTSTRACK_SESSIONS_DIR",
             data=data,
         )  # fmt: skip
     try:
@@ -579,7 +579,7 @@ def check_storage(ctx: Context) -> Check:
         if not good:
             return Check(
                 "storage", "Storage", FAIL, f"cannot write the {label} folder {folder}", detail=why,
-                fix=f"make it writable, or move it with REPLAYMASTER_{'MODELS' if label == 'models' else 'CONFIG'}_DIR",
+                fix=f"make it writable, or move it with SPORTSTRACK_{'MODELS' if label == 'models' else 'CONFIG'}_DIR",
                 data=data,
             )  # fmt: skip
     if free < MIN_FREE_FAIL:
@@ -612,10 +612,23 @@ def check_settings(ctx: Context) -> Check:
             )  # fmt: skip
     if problems:
         return Check("settings", "Settings", FAIL, "; ".join(problems),
-                     fix="correct the REPLAYMASTER_* variable (see docs/backend.md)")  # fmt: skip
-    return Check(
-        "settings", "Settings", OK, "REPLAYMASTER_* variables and saved settings are valid"
-    )
+                     fix="correct the SPORTSTRACK_* variable (see docs/backend.md)")  # fmt: skip
+    # the project's old name (ReplayMaster, before 0.12): still read, but say what to rename
+    old_vars, old_dirs = paths.legacy_variables(ctx.environ), paths.legacy_folders(ctx.environ)
+    if old_vars or old_dirs:
+        fixes = [f"rename {v} to {paths.PREFIX}{v[len(paths.LEGACY_PREFIX) :]}" for v in old_vars]
+        fixes += [
+            f"move what is in {old} into {new}" if new.exists() else f"mv {old} {new}"
+            for old, new in old_dirs
+        ]
+        found = [*old_vars, *(str(old) for old, _ in old_dirs)]
+        return Check(
+            "settings", "Settings", WARN,
+            f"valid, but under the project's old name (ReplayMaster), which is still read: {', '.join(found)}",
+            fix="; ".join(fixes),
+            data={"legacy_variables": old_vars, "legacy_folders": [[str(o), str(n)] for o, n in old_dirs]},
+        )  # fmt: skip
+    return Check("settings", "Settings", OK, "SPORTSTRACK_* variables and saved settings are valid")
 
 
 def _token_state(ctx: Context) -> tuple[str, Path | None]:
@@ -658,7 +671,7 @@ def check_port(ctx: Context) -> Check:
         return Check("port", "Port", OK, f"{s.host}:{s.port} is free")
     return Check(
         "port", "Port", FAIL, f"{s.host}:{s.port} is already in use",
-        fix=f"stop what uses it (ss -ltnp | grep :{s.port}) or choose another port: --port / REPLAYMASTER_PORT",
+        fix=f"stop what uses it (ss -ltnp | grep :{s.port}) or choose another port: --port / SPORTSTRACK_PORT",
     )  # fmt: skip
 
 
@@ -673,7 +686,7 @@ def check_network(ctx: Context) -> Check:
         return Check("network", "Network", OK, f"{host} is reachable (model downloads work)")
     return Check(
         "network", "Network", WARN, f"{host} cannot be reached: models cannot be downloaded",
-        fix="copy the models by hand (sportstrack models fetch --from FOLDER) or set REPLAYMASTER_MODELS_URL to a mirror",
+        fix="copy the models by hand (sportstrack models fetch --from FOLDER) or set SPORTSTRACK_MODELS_URL to a mirror",
     )  # fmt: skip
 
 

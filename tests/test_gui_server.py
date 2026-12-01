@@ -74,7 +74,7 @@ def wait_for(cond, timeout=30.0, step=0.1):
 
 def test_index_and_headers(client):
     status, h, body = client.call("GET", "/")
-    assert status == 200 and h["content-type"].startswith("text/html") and b"ReplayMaster" in body
+    assert status == 200 and h["content-type"].startswith("text/html") and b"Sportstrack" in body
     assert h["x-content-type-options"] == "nosniff" and h["referrer-policy"] == "no-referrer"
     csp = h["content-security-policy"]
     assert (
@@ -143,7 +143,7 @@ def test_info_prefs_and_tunables(client, tmp_path):
     status, info = client.get("/api/info")
     assert (
         status == 200
-        and info["name"] == "ReplayMaster"
+        and info["name"] == "Sportstrack"
         and info["secured"] is False
         and "opencv" in info
     )

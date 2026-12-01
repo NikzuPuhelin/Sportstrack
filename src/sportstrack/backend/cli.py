@@ -151,7 +151,7 @@ def _cmd_health(args: argparse.Namespace) -> int:
                     + ", ".join(f"{k} {v}" for k, v in (body or {}).get("checks", {}).items())
                 )
             else:
-                print(f"alive: ReplayMaster {(body or {}).get('version', '?')} at {base}")
+                print(f"alive: Sportstrack {(body or {}).get('version', '?')} at {base}")
             return 0
         if status is not None and not args.ready:
             print(f"unexpected answer {status} from {base}{path}", file=sys.stderr)
@@ -291,7 +291,7 @@ def _cmd_service(args: argparse.Namespace) -> int:
         sessions_dir=settings.sessions_dir,
         autostart=settings.autostart,
         harden=not args.no_harden,
-        extra_env={} if settings.require_models else {"REPLAYMASTER_REQUIRE_MODELS": "0"},
+        extra_env={} if settings.require_models else {"SPORTSTRACK_REQUIRE_MODELS": "0"},
     )
     try:
         if args.action == "print":
@@ -306,9 +306,9 @@ def _cmd_service(args: argparse.Namespace) -> int:
                 + (
                     "Start it with: "
                     + (
-                        "sudo systemctl start replaymaster"
+                        "sudo systemctl start sportstrack"
                         if spec.system
-                        else "systemctl --user start replaymaster"
+                        else "systemctl --user start sportstrack"
                     )
                 )
             )
@@ -331,32 +331,32 @@ def add_parsers(sub) -> None:
     """Add the commands to the main parser's sub-parsers."""
     sv = sub.add_parser(
         "serve",
-        help="run the backend headless: the server, no browser (settings from REPLAYMASTER_* variables)",
+        help="run the backend headless: the server, no browser (settings from SPORTSTRACK_* variables)",
         description="Run the backend as a service: the API and web interface without opening a browser. "
-        "Settings come from REPLAYMASTER_* environment variables (see docs/backend.md); flags win. "
+        "Settings come from SPORTSTRACK_* environment variables (see docs/backend.md); flags win. "
         "Health: /healthz (alive) and /readyz (ready: models and folders in place).",
     )
     sv.add_argument(
         "--env-file",
-        help="read REPLAYMASTER_* settings from this file first (a service's environment file)",
+        help="read SPORTSTRACK_* settings from this file first (a service's environment file)",
     )
-    sv.add_argument("--host", help="address to listen on (REPLAYMASTER_HOST; default 127.0.0.1)")
-    sv.add_argument("--port", type=int, help="port (REPLAYMASTER_PORT; default 8765)")
-    sv.add_argument("--token", help="access token (REPLAYMASTER_TOKEN)")
+    sv.add_argument("--host", help="address to listen on (SPORTSTRACK_HOST; default 127.0.0.1)")
+    sv.add_argument("--port", type=int, help="port (SPORTSTRACK_PORT; default 8765)")
+    sv.add_argument("--token", help="access token (SPORTSTRACK_TOKEN)")
     sv.add_argument(
-        "--token-file", help="file the token is read from / made in (REPLAYMASTER_TOKEN_FILE)"
+        "--token-file", help="file the token is read from / made in (SPORTSTRACK_TOKEN_FILE)"
     )
-    sv.add_argument("--sessions", help="where sessions are written (REPLAYMASTER_SESSIONS_DIR)")
+    sv.add_argument("--sessions", help="where sessions are written (SPORTSTRACK_SESSIONS_DIR)")
     sv.add_argument(
-        "--allow-host", action="append", help="more Host names to accept (REPLAYMASTER_ALLOW_HOSTS)"
+        "--allow-host", action="append", help="more Host names to accept (SPORTSTRACK_ALLOW_HOSTS)"
     )
     sv.add_argument(
         "--log-level",
         choices=("debug", "info", "warning", "error"),
-        help="(REPLAYMASTER_LOG_LEVEL)",
+        help="(SPORTSTRACK_LOG_LEVEL)",
     )
     sv.add_argument("--autostart", action=argparse.BooleanOptionalAction, default=None,
-                    help="start tracking on every connected camera and stream (REPLAYMASTER_AUTOSTART)")  # fmt: skip
+                    help="start tracking on every connected camera and stream (SPORTSTRACK_AUTOSTART)")  # fmt: skip
     sv.add_argument(
         "--no-record",
         action="store_true",
@@ -377,12 +377,12 @@ def add_parsers(sub) -> None:
         help="show the access token (or the link that signs a browser in) of a backend that listens on the network",
         description="Prints the token the backend uses - read from its token file; nothing is made. The token is a "
         "secret: whoever has the link can use the backend. For a systemd service, point --env-file at its "
-        "settings: sportstrack token --url --env-file /etc/replaymaster/replaymaster.env",
+        "settings: sportstrack token --url --env-file /etc/sportstrack/sportstrack.env",
     )
     tk.add_argument("--url", action="store_true", help="print the link to open (carries the token)")
     tk.add_argument(
         "--env-file",
-        help="read REPLAYMASTER_* settings from this file first (a service's environment file)",
+        help="read SPORTSTRACK_* settings from this file first (a service's environment file)",
     )
     tk.add_argument(
         "--link-host",
@@ -414,7 +414,7 @@ def add_parsers(sub) -> None:
     )
     dr.add_argument(
         "--env-file",
-        help="read REPLAYMASTER_* settings from this file first (a service's environment file)",
+        help="read SPORTSTRACK_* settings from this file first (a service's environment file)",
     )
     dr.add_argument("--host", help="check for serving on this address")
     dr.add_argument("--port", type=int, help="... and port")
@@ -429,7 +429,7 @@ def add_parsers(sub) -> None:
     hl = sub.add_parser(
         "health",
         help="ask a running backend whether it is alive (or, with --ready, ready); exit code 0 = yes",
-        description="GET /healthz (or /readyz) of the backend that these settings describe - REPLAYMASTER_HOST / "
+        description="GET /healthz (or /readyz) of the backend that these settings describe - SPORTSTRACK_HOST / "
         "PORT or the flags below - or of --url. Made for installers, Docker and monitoring: "
         "`sportstrack health --wait 60 --ready` returns when the backend can do its job.",
     )
@@ -440,7 +440,7 @@ def add_parsers(sub) -> None:
     hl.add_argument("--url", help="base address of the backend (default: from the settings)")
     hl.add_argument(
         "--env-file",
-        help="read REPLAYMASTER_* settings from this file first (a service's environment file)",
+        help="read SPORTSTRACK_* settings from this file first (a service's environment file)",
     )
     hl.add_argument("--host", help="the address the backend listens on")
     hl.add_argument("--port", type=int, help="its port")
@@ -453,7 +453,7 @@ def add_parsers(sub) -> None:
     ml = ms.add_parser("list", help="what is there and what is missing")
     ml.add_argument("--json", action="store_true")
     ml.add_argument(
-        "--dir", help="models folder (default REPLAYMASTER_MODELS_DIR or the data folder)"
+        "--dir", help="models folder (default SPORTSTRACK_MODELS_DIR or the data folder)"
     )
     mf = ms.add_parser(
         "fetch", help="download (the defaults, --all, or the names given); every file is checked"
@@ -479,7 +479,7 @@ def add_parsers(sub) -> None:
     for p in (ml, mf, mv, mp):
         p.add_argument(
             "--env-file",
-            help="read REPLAYMASTER_* settings from this file first (a service's environment file)",
+            help="read SPORTSTRACK_* settings from this file first (a service's environment file)",
         )
         p.set_defaults(func=_cmd_models)
 

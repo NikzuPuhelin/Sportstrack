@@ -1,4 +1,4 @@
-/* ReplayMaster - design tokens.
+/* Sportstrack - design tokens.
    Nordic: cool snow-greys, one muted accent, hairline borders, generous space.
    Light theme "Snow", dark theme "Polar night".  The accent colour is chosen by the user
    (js/state.js sets --accent on <html>); everything else is derived from it. */

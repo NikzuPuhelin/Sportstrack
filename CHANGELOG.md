@@ -6,6 +6,14 @@ An AI video generator inside the software: **LTX-2.5** (Lightricks), steered by 
 are the motion it follows, and the movement measured from the tracks is in its prompt. Guide: *LTX-2.5, driven by the tracking*
 in `docs/gpu.md`.
 
+- **Renamed: ReplayMaster is now Sportstrack** (the repository is `NikzuPuhelin/Sportstrack`). Settings are
+  `SPORTSTRACK_*` variables, the folders are `sportstrack` (`~/.config/sportstrack`, `/var/lib/sportstrack` ...), the
+  service, its user, the installer's paths, the Docker image, compose project and volume, the menu entry and the
+  interface carry the new name. An installation of the old name keeps working and is taken over: the installer (and
+  `sportstrack service install`) replaces the `replaymaster` service, carries its settings file over with the
+  variables renamed and moves its files; without it, `REPLAYMASTER_*` variables and `replaymaster` folders are still
+  read, and `sportstrack doctor` says what to rename. Docker: copy the old volume over once (`docker-compose.yml`).
+  Entries below this release keep the name they were released under.
 - **`aivideo run --engine local --family ltx-2.5`** (`--family auto` prefers it when the machine can hold it): the distilled
   LTX-2.5 (`Lightricks/LTX-2.5-Diffusers` through the `LTX2InContextPipeline` of `diffusers` 0.43) with Lightricks' Union
   Control IC-LoRA fused in. The clip's `pose.mp4` is the reference video (at the reduced size the LoRA's metadata names); the

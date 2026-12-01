@@ -10,7 +10,7 @@ Two kinds of settings live here:
   started from the GUI.
 
 Everything is saved as one small JSON file in the user's config directory
-(``$XDG_CONFIG_HOME/replaymaster/gui.json``).  Look and feel (theme, accent colour, units) is a
+(``$XDG_CONFIG_HOME/sportstrack/gui.json``).  Look and feel (theme, accent colour, units) is a
 per-browser preference and lives in the browser's local storage instead.
 """
 
@@ -34,16 +34,14 @@ from ..live.sources import SavedSource
 
 logger = logging.getLogger(__name__)
 
-APP_DIR = "replaymaster"
-
 
 def config_dir() -> Path:
-    """Saved settings: ``REPLAYMASTER_CONFIG_DIR``, else ``$XDG_CONFIG_HOME/replaymaster``."""
+    """Saved settings: ``SPORTSTRACK_CONFIG_DIR``, else ``$XDG_CONFIG_HOME/sportstrack``."""
     return paths.config_dir()
 
 
 def cache_dir() -> Path:
-    """What can be rebuilt: ``REPLAYMASTER_CACHE_DIR``, else ``$XDG_CACHE_HOME/replaymaster``."""
+    """What can be rebuilt: ``SPORTSTRACK_CACHE_DIR``, else ``$XDG_CACHE_HOME/sportstrack``."""
     return paths.cache_dir()
 
 

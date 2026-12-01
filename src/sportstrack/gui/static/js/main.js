@@ -28,14 +28,14 @@ const view = h("main", { class: "view", id: "view", tabindex: "-1" });
 const liveDot = h("span", { class: "dot dot-rec rail-live-dot", hidden: true, title: "Recording" });
 const links = NAV.map((n) => h("a", { class: "rail-link", href: n.hash, "data-nav": n.id }, icon(n.icon, 22), n.label, n.id === "live" ? liveDot : null));
 const rail = h("aside", { class: "rail" },
-  h("a", { class: "brand", href: "#/live", "aria-label": "ReplayMaster", title: "ReplayMaster" }, icon("logo", 32)),
+  h("a", { class: "brand", href: "#/live", "aria-label": "Sportstrack", title: "Sportstrack" }, icon("logo", 32)),
   h("nav", { "aria-label": "Main" }, ...links),
   h("div", { class: "rail-spacer" }),
   h("div", { class: "rail-foot" }, "v" + (document.documentElement.dataset.version || "")),
 );
 app.append(rail, view);
 const offline = h("div", { class: "banner banner-warn", role: "alert", hidden: true, style: { position: "fixed", top: "16px", left: "50%", transform: "translateX(-50%)", zIndex: "50", boxShadow: "var(--shadow-3)" } },
-  icon("wifi", 20), h("div", { class: "grow" }, h("strong", {}, "Connection lost"), h("span", { class: "muted" }, "Trying to reach ReplayMaster again…")));
+  icon("wifi", 20), h("div", { class: "grow" }, h("strong", {}, "Connection lost"), h("span", { class: "muted" }, "Trying to reach Sportstrack again…")));
 document.body.append(offline);
 
 let current = null;
@@ -60,7 +60,7 @@ async function navigate() {
   render(view, );
   links.forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === hit.route.nav) || a.removeAttribute("aria-current"));
   links.forEach((a) => { if (a.dataset.nav === hit.route.nav) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-  document.title = `${hit.route.title} · ReplayMaster`;
+  document.title = `${hit.route.title} · Sportstrack`;
   try {
     const mod = await hit.route.load();
     if (token !== navToken) return;

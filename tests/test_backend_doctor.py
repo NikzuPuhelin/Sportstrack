@@ -25,8 +25,9 @@ def good(tmp_path, **kw):
     base = {
         "settings": BackendSettings(sessions_dir=tmp_path / "sessions"),
         "environ": {
-            "REPLAYMASTER_CONFIG_DIR": str(tmp_path / "config"),
-            "REPLAYMASTER_DATA_DIR": str(tmp_path / "data"),
+            "SPORTSTRACK_CONFIG_DIR": str(tmp_path / "config"),
+            "SPORTSTRACK_DATA_DIR": str(tmp_path / "data"),
+            "SPORTSTRACK_CACHE_DIR": str(tmp_path / "cache"),
         },
         "find_spec": lambda name: object(),
         "installed": lambda name: None,
@@ -340,9 +341,9 @@ def test_a_sessions_folder_that_does_not_exist_yet_is_fine_if_it_can_be_made(tmp
 
 
 def test_a_malformed_setting_fails_naming_the_variable(tmp_path):
-    ctx = good(tmp_path, environ={"REPLAYMASTER_PORT": "eighty"})
+    ctx = good(tmp_path, environ={"SPORTSTRACK_PORT": "eighty"})
     c = by_id(run(ctx, ["settings"]))["settings"]
-    assert c.status == FAIL and "REPLAYMASTER_PORT" in c.summary
+    assert c.status == FAIL and "SPORTSTRACK_PORT" in c.summary
 
 
 def test_a_corrupt_settings_file_warns_and_is_not_fatal(tmp_path):
@@ -353,7 +354,7 @@ def test_a_corrupt_settings_file_warns_and_is_not_fatal(tmp_path):
 
 
 def test_the_report_survives_a_malformed_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("REPLAYMASTER_PORT", "eighty")
+    monkeypatch.setenv("SPORTSTRACK_PORT", "eighty")
     report = run_checks(only=["settings"])  # (no settings given: read from the environment)
     assert report.checks[0].status == FAIL
 
@@ -410,12 +411,12 @@ def test_the_network_is_only_checked_when_asked(tmp_path):
     assert by_id(run(up, ["network"]))["network"].status == OK
     down = good(tmp_path, online=True, reachable=lambda host: False)
     c = by_id(run(down, ["network"]))["network"]
-    assert c.status == WARN and "github.com" in c.summary and "REPLAYMASTER_MODELS_URL" in c.fix
+    assert c.status == WARN and "github.com" in c.summary and "SPORTSTRACK_MODELS_URL" in c.fix
     mirror = good(
         tmp_path,
         online=True,
         reachable=lambda host: host == "mirror.lan",
-        environ={"REPLAYMASTER_MODELS_URL": "https://mirror.lan/models/"},
+        environ={"SPORTSTRACK_MODELS_URL": "https://mirror.lan/models/"},
     )
     assert by_id(run(mirror, ["network"]))["network"].status == OK  # it asks the mirror, not github
 
@@ -450,9 +451,9 @@ def test_exit_codes_and_wording(tmp_path):
 
 
 def test_the_doctor_command(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("REPLAYMASTER_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("REPLAYMASTER_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setenv("REPLAYMASTER_SESSIONS_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("SPORTSTRACK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SPORTSTRACK_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("SPORTSTRACK_SESSIONS_DIR", str(tmp_path / "sessions"))
     code = cli.main(["doctor", "--json", "--check", "python", "--check", "storage"])
     out = json.loads(capsys.readouterr().out)
     assert code == 0 and out["ready"] and [c["id"] for c in out["checks"]] == ["python", "storage"]
@@ -463,11 +464,11 @@ def test_the_doctor_command(tmp_path, monkeypatch, capsys):
     assert "models fetch" in text and "Not ready" in text
     assert cli.main(["doctor", "--check", "weights", "--quick", "--no-require-models"]) == 0
     assert cli.main(["doctor", "--check", "weights", "--no-require-models", "--strict"]) == 1
-    monkeypatch.setenv("REPLAYMASTER_PORT", "eighty")
+    monkeypatch.setenv("SPORTSTRACK_PORT", "eighty")
     assert (
         cli.main(["doctor", "--check", "python"]) == 2
     )  # a malformed variable is an error, said plainly
-    assert "REPLAYMASTER_PORT" in capsys.readouterr().err
+    assert "SPORTSTRACK_PORT" in capsys.readouterr().err
 
 
 # ------------------------------------------------------------------------------- NVIDIA GPUs
@@ -555,3 +556,25 @@ def test_a_cpu_only_pytorch_next_to_a_gpu_and_a_missing_pytorch_both_say_what_to
         and "PyTorch is not installed" in missing.summary
         and "pip install torch" in missing.fix
     )
+
+
+def test_the_doctor_says_what_still_has_the_old_name(tmp_path):
+    ctx = good(tmp_path)
+    old = tmp_path / "xdg-config" / "replaymaster"
+    old.mkdir(parents=True)
+    ctx.environ = {
+        **{k: v for k, v in ctx.environ.items() if k != "SPORTSTRACK_CONFIG_DIR"},
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
+        "REPLAYMASTER_PORT": "8765",
+    }
+    check = by_id(run(ctx, only=["settings"]))["settings"]
+    assert check.status == "warn" and "old name (ReplayMaster)" in check.summary
+    assert "REPLAYMASTER_PORT" in check.summary and str(old) in check.summary
+    assert "rename REPLAYMASTER_PORT to SPORTSTRACK_PORT" in check.fix
+    assert f"mv {old} {tmp_path / 'xdg-config' / 'sportstrack'}" in check.fix
+    # still valid, still ready: a warning, not a failure
+    assert run(ctx, only=["settings"]).ok
+    # renamed and moved: nothing to say
+    old.rename(tmp_path / "xdg-config" / "sportstrack")
+    ctx.environ = {k: v for k, v in ctx.environ.items() if k != "REPLAYMASTER_PORT"}
+    assert by_id(run(ctx, only=["settings"]))["settings"].status == "ok"

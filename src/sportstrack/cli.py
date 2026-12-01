@@ -14,7 +14,7 @@ log                  read a tracking log written by `live` (info | show | csv)
 gui                  the graphical interface: live view, session replay, cameras, settings
 aivideo              tracking data for video-generating AI models, and replays made from it (models | scan | pack | preview | demo | run | verify)
 gpu                  NVIDIA GPUs: which are here, which PyTorch build runs on them, what they can do
-serve                run the backend headless (a service): the server without a browser, REPLAYMASTER_* settings
+serve                run the backend headless (a service): the server without a browser, SPORTSTRACK_* settings
 doctor               check that this machine is ready to run the backend, and how to fix what is not
 health               ask a running backend whether it is alive / ready (for installers, Docker, monitoring)
 models               the model weights: list, fetch (checked against checksums), verify, path
@@ -370,7 +370,7 @@ def _cmd_gui(args: argparse.Namespace) -> int:
     if args.install_launcher:
         for path in install_launcher():
             print(f"wrote {path}")
-        print("ReplayMaster now appears in your application menu.")
+        print("Sportstrack now appears in your application menu.")
         return 0
     return run_gui(
         args.host,
@@ -727,7 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
     gu = sub.add_parser(
         "gui",
         help="open the graphical interface",
-        description="Open the ReplayMaster interface: live view, session replay, cameras and settings.",
+        description="Open the Sportstrack interface: live view, session replay, cameras and settings.",
     )
     gu.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
     gu.add_argument("--port", type=int, default=8765, help="port (default 8765; 0 = any free port)")
@@ -748,7 +748,7 @@ def build_parser() -> argparse.ArgumentParser:
     gu.add_argument(
         "--install-launcher",
         action="store_true",
-        help="add ReplayMaster to the application menu and exit",
+        help="add Sportstrack to the application menu and exit",
     )
     gu.set_defaults(func=_cmd_gui)
 

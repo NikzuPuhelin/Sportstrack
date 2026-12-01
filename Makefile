@@ -51,7 +51,7 @@ docker-down:  ## stop it (a running session is finished first)
 doctor:  ## is this machine ready to run the backend?
 	$(BIN)/sportstrack doctor
 
-serve:  ## run the backend in the foreground (REPLAYMASTER_* settings)
+serve:  ## run the backend in the foreground (SPORTSTRACK_* settings)
 	$(BIN)/sportstrack serve
 
 clean:  ## remove build files and caches

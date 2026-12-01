@@ -1,44 +1,44 @@
-# ReplayMaster backend with Docker Compose.
+# Sportstrack backend with Docker Compose.
 #
 #   docker compose up -d --build        build the image (CPU PyTorch, model files included) and start it
 #   docker compose ps                   "healthy" = the models and folders are in place (/readyz)
 #   docker compose logs -f
-#   docker compose exec replaymaster sportstrack token --url --link-host localhost     the link that signs a browser in
+#   docker compose exec sportstrack sportstrack token --url --link-host localhost     the link that signs a browser in
 #   docker compose down                 stop (a running session is finished first; the data volume stays)
 #
 # Settings go in a `.env` file next to this one (or the environment):
-#   REPLAYMASTER_BIND=0.0.0.0     reachable from the network (default: this machine only, 127.0.0.1)
-#   REPLAYMASTER_PORT=8765
-#   REPLAYMASTER_TOKEN=...        a fixed access token (default: made once, kept in the data volume)
-#   REPLAYMASTER_AUTOSTART=1      track every camera and stream that is connected, by itself
+#   SPORTSTRACK_BIND=0.0.0.0     reachable from the network (default: this machine only, 127.0.0.1)
+#   SPORTSTRACK_PORT=8765
+#   SPORTSTRACK_TOKEN=...        a fixed access token (default: made once, kept in the data volume)
+#   SPORTSTRACK_AUTOSTART=1      track every camera and stream that is connected, by itself
 #   VIDEO_GID=44                  the group id of /dev/video* on the host:  stat -c %g /dev/video0
 #   TORCH_INDEX=                  "" = the default (CUDA) PyTorch build instead of the small CPU one
-# Every REPLAYMASTER_* setting is described in docs/backend.md.
+# Every SPORTSTRACK_* setting is described in docs/backend.md.
 
-name: replaymaster
+name: sportstrack
 
 services:
-  replaymaster:
+  sportstrack:
     build:
       context: .
       args:
         TORCH_INDEX: ${TORCH_INDEX-https://download.pytorch.org/whl/cpu}
-    image: replaymaster:latest
+    image: sportstrack:latest
     init: true
     restart: unless-stopped
     # a running session is finished properly (its tracking files get their end records) before the stop
     stop_grace_period: 45s
     ports:
-      - "${REPLAYMASTER_BIND:-127.0.0.1}:${REPLAYMASTER_PORT:-8765}:8765"
+      - "${SPORTSTRACK_BIND:-127.0.0.1}:${SPORTSTRACK_PORT:-8765}:8765"
     environment:
-      REPLAYMASTER_TOKEN: ${REPLAYMASTER_TOKEN:-}
-      REPLAYMASTER_AUTOSTART: ${REPLAYMASTER_AUTOSTART:-0}
-      REPLAYMASTER_LOG_LEVEL: ${REPLAYMASTER_LOG_LEVEL:-info}
-      REPLAYMASTER_ALLOW_HOSTS: ${REPLAYMASTER_ALLOW_HOSTS:-}
+      SPORTSTRACK_TOKEN: ${SPORTSTRACK_TOKEN:-}
+      SPORTSTRACK_AUTOSTART: ${SPORTSTRACK_AUTOSTART:-0}
+      SPORTSTRACK_LOG_LEVEL: ${SPORTSTRACK_LOG_LEVEL:-info}
+      SPORTSTRACK_ALLOW_HOSTS: ${SPORTSTRACK_ALLOW_HOSTS:-}
     volumes:
       # sessions (tracking files, recordings), settings and the access token.  A folder instead of a named volume
       # (./data:/data) must belong to uid 10001:  sudo chown -R 10001:10001 ./data
-      - replaymaster-data:/data
+      - sportstrack-data:/data
     # USB cameras: the device files, and the group that may open them.  List the ones you have:
     group_add:
       - "${VIDEO_GID:-44}"
@@ -55,4 +55,8 @@ services:
     #           capabilities: [gpu]
 
 volumes:
-  replaymaster-data:
+  # Made before 0.12, under the project's old name?  Copy that volume's data over once (and then remove it with
+  # docker volume rm replaymaster_replaymaster-data):
+  #   docker volume create sportstrack_sportstrack-data
+  #   docker run --rm -v replaymaster_replaymaster-data:/from -v sportstrack_sportstrack-data:/to alpine cp -a /from/. /to/
+  sportstrack-data:

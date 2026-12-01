@@ -44,9 +44,9 @@ def hermetic(tmp_path, monkeypatch):
     """Settings, models and the current folder all inside ``tmp_path``: nothing of this machine leaks in.
     (``--env-file`` puts settings into the environment: it is put back after the test.)"""
     saved = dict(os.environ)
-    monkeypatch.setenv("REPLAYMASTER_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("REPLAYMASTER_CONFIG_DIR", str(tmp_path / "config"))
-    for var in ("REPLAYMASTER_MODELS_DIR", "REPLAYMASTER_TOKEN", "REPLAYMASTER_TOKEN_FILE"):
+    monkeypatch.setenv("SPORTSTRACK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SPORTSTRACK_CONFIG_DIR", str(tmp_path / "config"))
+    for var in ("SPORTSTRACK_MODELS_DIR", "SPORTSTRACK_TOKEN", "SPORTSTRACK_TOKEN_FILE"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.chdir(tmp_path)  # (a bare weights name is looked for in the current folder too)
     yield tmp_path
@@ -163,23 +163,23 @@ def test_the_link_to_open(monkeypatch):
 def test_a_service_environment_file_is_read(tmp_path):
     f = tmp_path / "env"
     f.write_text(
-        '# the backend\n\nREPLAYMASTER_HOST=0.0.0.0\nexport REPLAYMASTER_PORT="9000"\n'
-        "  REPLAYMASTER_TOKEN_FILE = '/srv/a b/token'\n; another comment\nnot a setting\n"
-        "REPLAYMASTER_LOG_LEVEL=debug\n"
+        '# the backend\n\nSPORTSTRACK_HOST=0.0.0.0\nexport SPORTSTRACK_PORT="9000"\n'
+        "  SPORTSTRACK_TOKEN_FILE = '/srv/a b/token'\n; another comment\nnot a setting\n"
+        "SPORTSTRACK_LOG_LEVEL=debug\n"
     )
     assert parse_env_file(f) == {
-        "REPLAYMASTER_HOST": "0.0.0.0",
-        "REPLAYMASTER_PORT": "9000",
-        "REPLAYMASTER_TOKEN_FILE": "/srv/a b/token",
-        "REPLAYMASTER_LOG_LEVEL": "debug",
+        "SPORTSTRACK_HOST": "0.0.0.0",
+        "SPORTSTRACK_PORT": "9000",
+        "SPORTSTRACK_TOKEN_FILE": "/srv/a b/token",
+        "SPORTSTRACK_LOG_LEVEL": "debug",
     }
 
 
 def test_the_token_is_never_said(tmp_path):
     said = []
     say = scrubbed(said.append, "s3cr3t-token")
-    say("ReplayMaster is running at http://localhost:8765/?token=s3cr3t-token")
-    assert said == ["ReplayMaster is running at http://localhost:8765/?token=<token>"]
+    say("Sportstrack is running at http://localhost:8765/?token=s3cr3t-token")
+    assert said == ["Sportstrack is running at http://localhost:8765/?token=<token>"]
     assert scrubbed(said.append, None) == said.append  # (nothing to hide: as it was)
 
 
@@ -195,7 +195,7 @@ def test_token_command(tmp_path, capsys, hermetic):
     )
     # a service's settings come from its environment file
     envfile = tmp_path / "service.env"
-    envfile.write_text(f"REPLAYMASTER_HOST=0.0.0.0\nREPLAYMASTER_TOKEN_FILE={tfile}\n")
+    envfile.write_text(f"SPORTSTRACK_HOST=0.0.0.0\nSPORTSTRACK_TOKEN_FILE={tfile}\n")
     assert cli.main(["token", "--env-file", str(envfile)]) == 0
     assert capsys.readouterr().out.strip() == "abc123"
     assert cli.main(["token", "--env-file", str(tmp_path / "nope.env")]) == 2
@@ -213,8 +213,8 @@ def test_token_link_for_a_name_in_dns(tmp_path, capsys, hermetic):
 def test_the_env_file_of_a_service_is_seen_by_doctor_and_models(tmp_path, capsys, hermetic):
     envfile = tmp_path / "service.env"
     envfile.write_text(
-        f"REPLAYMASTER_MODELS_DIR={tmp_path / 'm'}\nREPLAYMASTER_SESSIONS_DIR={tmp_path / 's'}\n"
-        "REPLAYMASTER_REQUIRE_MODELS=0\n"
+        f"SPORTSTRACK_MODELS_DIR={tmp_path / 'm'}\nSPORTSTRACK_SESSIONS_DIR={tmp_path / 's'}\n"
+        "SPORTSTRACK_REQUIRE_MODELS=0\n"
     )
     assert cli.main(["models", "path", "--env-file", str(envfile)]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "m")
@@ -242,10 +242,10 @@ def test_token_command_when_there_is_none(tmp_path, capsys, hermetic):
 
 def test_flags_win_over_the_environment(tmp_path):
     env = {
-        "REPLAYMASTER_HOST": "0.0.0.0",
-        "REPLAYMASTER_PORT": "9000",
-        "REPLAYMASTER_AUTOSTART": "1",
-        "REPLAYMASTER_ALLOW_HOSTS": "a.example",
+        "SPORTSTRACK_HOST": "0.0.0.0",
+        "SPORTSTRACK_PORT": "9000",
+        "SPORTSTRACK_AUTOSTART": "1",
+        "SPORTSTRACK_ALLOW_HOSTS": "a.example",
     }
     args = SimpleNamespace(
         host="10.0.0.2",
@@ -268,8 +268,8 @@ def test_flags_win_over_the_environment(tmp_path):
 
 
 def test_a_bad_setting_names_the_variable():
-    with pytest.raises(ValueError, match="REPLAYMASTER_PORT"):
-        settings_from(SimpleNamespace(), {"REPLAYMASTER_PORT": "eighty"})
+    with pytest.raises(ValueError, match="SPORTSTRACK_PORT"):
+        settings_from(SimpleNamespace(), {"SPORTSTRACK_PORT": "eighty"})
 
 
 def test_logging_is_timestamped_lines_and_can_be_configured_twice(clean_logging):
@@ -792,10 +792,10 @@ def test_serve_with_autostart_tracks_what_is_connected(hermetic, clean_logging, 
 def test_the_serve_command_reads_its_settings_from_the_environment(
     hermetic, clean_logging, monkeypatch, capsys
 ):
-    monkeypatch.setenv("REPLAYMASTER_PORT", "eighty")
+    monkeypatch.setenv("SPORTSTRACK_PORT", "eighty")
     assert cli.main(["serve"]) == 2
-    assert "REPLAYMASTER_PORT" in capsys.readouterr().err
-    monkeypatch.setenv("REPLAYMASTER_PORT", "0")
+    assert "SPORTSTRACK_PORT" in capsys.readouterr().err
+    monkeypatch.setenv("SPORTSTRACK_PORT", "0")
     assert cli.main(["serve", "--strict-start"]) == 3  # (models required, none there)
 
 
@@ -806,14 +806,14 @@ def test_health_command_asks_a_running_backend(backend, capsys, monkeypatch):
     server = backend(require_models=False)
     url = f"http://127.0.0.1:{server.port}"
     assert cli.main(["health", "--url", url]) == 0
-    assert f"alive: ReplayMaster {__version__} at {url}" in capsys.readouterr().out
+    assert f"alive: Sportstrack {__version__} at {url}" in capsys.readouterr().out
     assert cli.main(["health", "--url", url, "--ready"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("ready: ") and "packages ok" in out
     # the settings say where the backend is, as they do for the service
     assert cli.main(["health", "--host", "127.0.0.1", "--port", str(server.port)]) == 0
     capsys.readouterr()
-    monkeypatch.setenv("REPLAYMASTER_PORT", str(server.port))
+    monkeypatch.setenv("SPORTSTRACK_PORT", str(server.port))
     assert cli.main(["health"]) == 0
 
 
