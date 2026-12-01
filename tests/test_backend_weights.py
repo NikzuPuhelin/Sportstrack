@@ -37,8 +37,8 @@ def folder(tmp_path):
 @pytest.fixture
 def models(tmp_path, monkeypatch):
     d = tmp_path / "models"
-    monkeypatch.setenv("REPLAYMASTER_MODELS_DIR", str(d))
-    monkeypatch.delenv("REPLAYMASTER_MODELS_URL", raising=False)
+    monkeypatch.setenv("SPORTSTRACK_MODELS_DIR", str(d))
+    monkeypatch.delenv("SPORTSTRACK_MODELS_URL", raising=False)
     return d
 
 
@@ -90,7 +90,7 @@ def test_a_file_is_fetched_from_a_folder_checked_and_put_in_the_models_folder(
 
 def test_a_file_is_fetched_from_a_mirror_over_http(manifest, models, mirror, monkeypatch):
     monkeypatch.setenv(
-        "REPLAYMASTER_MODELS_URL", mirror
+        "SPORTSTRACK_MODELS_URL", mirror
     )  # how a company points it at its own server
     assert weights.fetch("tiny.pt").read_bytes() == DATA
 
@@ -161,7 +161,7 @@ def test_a_bare_name_is_found_in_the_models_folder(manifest, models):
 
 
 def test_a_missing_listed_model_is_fetched_on_first_use(manifest, models, folder, monkeypatch):
-    monkeypatch.setenv("REPLAYMASTER_MODELS_URL", str(folder))
+    monkeypatch.setenv("SPORTSTRACK_MODELS_URL", str(folder))
     assert weights.resolve_weights("tiny.pt") == str(models / "tiny.pt")
     assert (models / "tiny.pt").read_bytes() == DATA
 
@@ -169,7 +169,7 @@ def test_a_missing_listed_model_is_fetched_on_first_use(manifest, models, folder
 def test_without_a_connection_the_name_comes_back_for_the_loader_to_report(
     manifest, models, monkeypatch, caplog
 ):
-    monkeypatch.setenv("REPLAYMASTER_MODELS_URL", "http://127.0.0.1:9/")
+    monkeypatch.setenv("SPORTSTRACK_MODELS_URL", "http://127.0.0.1:9/")
     monkeypatch.setattr(
         weights, "fetch", lambda *a, **k: (_ for _ in ()).throw(WeightsError("offline"))
     )
@@ -221,21 +221,21 @@ def test_the_detectors_look_in_the_models_folder(models, monkeypatch):
 
 def test_paths_follow_the_environment(tmp_path, monkeypatch):
     env = {
-        "REPLAYMASTER_CONFIG_DIR": str(tmp_path / "c"),
-        "REPLAYMASTER_DATA_DIR": str(tmp_path / "d"),
-        "REPLAYMASTER_CACHE_DIR": str(tmp_path / "k"),
+        "SPORTSTRACK_CONFIG_DIR": str(tmp_path / "c"),
+        "SPORTSTRACK_DATA_DIR": str(tmp_path / "d"),
+        "SPORTSTRACK_CACHE_DIR": str(tmp_path / "k"),
     }
     assert paths.config_dir(env) == tmp_path / "c" and paths.cache_dir(env) == tmp_path / "k"
     assert paths.models_dir(env) == tmp_path / "d" / "models"
     assert (
-        paths.models_dir({**env, "REPLAYMASTER_MODELS_DIR": str(tmp_path / "m")}) == tmp_path / "m"
+        paths.models_dir({**env, "SPORTSTRACK_MODELS_DIR": str(tmp_path / "m")}) == tmp_path / "m"
     )
     assert paths.token_file(env) == tmp_path / "c" / "token"
     xdg = {"XDG_CONFIG_HOME": str(tmp_path / "x"), "XDG_DATA_HOME": str(tmp_path / "y")}
-    assert paths.config_dir(xdg) == tmp_path / "x" / "replaymaster"
-    assert paths.data_dir(xdg) == tmp_path / "y" / "replaymaster"
+    assert paths.config_dir(xdg) == tmp_path / "x" / "sportstrack"
+    assert paths.data_dir(xdg) == tmp_path / "y" / "sportstrack"
     # the GUI keeps its settings where the backend says
-    monkeypatch.setenv("REPLAYMASTER_CONFIG_DIR", str(tmp_path / "gui"))
+    monkeypatch.setenv("SPORTSTRACK_CONFIG_DIR", str(tmp_path / "gui"))
     from sportstrack.gui.prefs import PrefsStore, config_dir
 
     assert config_dir() == tmp_path / "gui" and PrefsStore().path == Path(
@@ -246,10 +246,10 @@ def test_paths_follow_the_environment(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("env", "message"),
     [
-        ({"REPLAYMASTER_PORT": "eighty"}, "REPLAYMASTER_PORT"),
-        ({"REPLAYMASTER_PORT": "70000"}, "not a port"),
-        ({"REPLAYMASTER_LOG_LEVEL": "loud"}, "REPLAYMASTER_LOG_LEVEL"),
-        ({"REPLAYMASTER_AUTOSTART": "maybe"}, "REPLAYMASTER_AUTOSTART"),
+        ({"SPORTSTRACK_PORT": "eighty"}, "SPORTSTRACK_PORT"),
+        ({"SPORTSTRACK_PORT": "70000"}, "not a port"),
+        ({"SPORTSTRACK_LOG_LEVEL": "loud"}, "SPORTSTRACK_LOG_LEVEL"),
+        ({"SPORTSTRACK_AUTOSTART": "maybe"}, "SPORTSTRACK_AUTOSTART"),
     ],
 )
 def test_a_malformed_setting_names_the_variable(env, message):
@@ -260,15 +260,15 @@ def test_a_malformed_setting_names_the_variable(env, message):
 def test_settings_come_from_the_environment():
     s = paths.BackendSettings.from_env(
         {
-            "REPLAYMASTER_HOST": "0.0.0.0",
-            "REPLAYMASTER_PORT": "9001",
-            "REPLAYMASTER_TOKEN": "secret",
-            "REPLAYMASTER_SESSIONS_DIR": "/data/s",
-            "REPLAYMASTER_ALLOW_HOSTS": "a.lan, b.lan,,",
-            "REPLAYMASTER_LOG_LEVEL": "DEBUG",
-            "REPLAYMASTER_AUTOSTART": "yes",
-            "REPLAYMASTER_AUTOSTART_RECORD": "off",
-            "REPLAYMASTER_REQUIRE_MODELS": "0",
+            "SPORTSTRACK_HOST": "0.0.0.0",
+            "SPORTSTRACK_PORT": "9001",
+            "SPORTSTRACK_TOKEN": "secret",
+            "SPORTSTRACK_SESSIONS_DIR": "/data/s",
+            "SPORTSTRACK_ALLOW_HOSTS": "a.lan, b.lan,,",
+            "SPORTSTRACK_LOG_LEVEL": "DEBUG",
+            "SPORTSTRACK_AUTOSTART": "yes",
+            "SPORTSTRACK_AUTOSTART_RECORD": "off",
+            "SPORTSTRACK_REQUIRE_MODELS": "0",
         }
     )
     assert (s.host, s.port, s.token, s.log_level) == ("0.0.0.0", 9001, "secret", "debug")

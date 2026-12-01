@@ -1,7 +1,7 @@
 """The headless backend: ``sportstrack serve``.
 
 The same server as ``sportstrack gui`` - the API, the live picture, the web interface - run the way a service is
-run: no browser, settings from ``REPLAYMASTER_*`` variables (flags win), log lines on stdout, an access token that
+run: no browser, settings from ``SPORTSTRACK_*`` variables (flags win), log lines on stdout, an access token that
 is made once and kept in a file (so a link keeps working across restarts), a readiness check at start, a clean
 stop on SIGTERM (a running session is finished properly: its tracking files get their end records), and
 optionally tracking that starts by itself on every camera and stream that is connected.
@@ -47,9 +47,9 @@ def configure_logging(level: str = "info", stream=None) -> None:
     root = logging.getLogger()
     for old in root.handlers[:]:
         # ours from an earlier call, and the plain stderr handler `sportstrack` itself installs at start-up
-        if getattr(old, "_replaymaster", False) or type(old) is logging.StreamHandler:
+        if getattr(old, "_sportstrack", False) or type(old) is logging.StreamHandler:
             root.removeHandler(old)
-    handler._replaymaster = True  # type: ignore[attr-defined]
+    handler._sportstrack = True  # type: ignore[attr-defined]
     root.addHandler(handler)
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 

@@ -2,21 +2,28 @@
 
 Two flavours, both made from the same text:
 
-* ``--system`` (needs root): ``/etc/systemd/system/replaymaster.service`` running as its own user
-  ``replaymaster`` (member of ``video``, so it may open cameras), its files under ``/var/lib/replaymaster``,
-  its settings in ``/etc/replaymaster/replaymaster.env``.  Started at boot.
-* ``--user`` (no root): ``~/.config/systemd/user/replaymaster.service`` running as you, with its settings in
-  ``~/.config/replaymaster/replaymaster.env``.  Started when you log in (``loginctl enable-linger`` makes it
+* ``--system`` (needs root): ``/etc/systemd/system/sportstrack.service`` running as its own user
+  ``sportstrack`` (member of ``video``, so it may open cameras), its files under ``/var/lib/sportstrack``,
+  its settings in ``/etc/sportstrack/sportstrack.env``.  Started at boot.
+* ``--user`` (no root): ``~/.config/systemd/user/sportstrack.service`` running as you, with its settings in
+  ``~/.config/sportstrack/sportstrack.env``.  Started when you log in (``loginctl enable-linger`` makes it
   start at boot).
 
 The unit is hardened where that cannot get in the way of cameras, models or recordings, waits up to 45 s on stop
 so that a running session is finished properly (its tracking files get their end records), and restarts on
 failure - but not when the backend itself says that restarting would not help (a wrong setting, a port in use).
+
+The project was called ReplayMaster before 0.12, and so was its service (``replaymaster``).  ``install`` replaces
+such a service: it is stopped and removed, its settings file is carried over to the new name (the variables
+renamed, your values kept) with its ``systemctl edit`` drop-ins, and its files are moved to the new folders -
+so that one service runs, not two that want the same port.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,12 +32,25 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SERVICE_NAME = "replaymaster"
-SYSTEM_USER = "replaymaster"
-SYSTEM_STATE = Path("/var/lib/replaymaster")
-SYSTEM_CACHE = Path("/var/cache/replaymaster")
-SYSTEM_ENV = Path("/etc/replaymaster/replaymaster.env")
-SYSTEM_UNIT = Path("/etc/systemd/system/replaymaster.service")
+from .paths import LEGACY_APP_DIR, LEGACY_PREFIX, PREFIX
+
+SERVICE_NAME = "sportstrack"
+SYSTEM_USER = "sportstrack"
+SYSTEM_STATE = Path("/var/lib/sportstrack")
+SYSTEM_CACHE = Path("/var/cache/sportstrack")
+SYSTEM_ENV = Path("/etc/sportstrack/sportstrack.env")
+SYSTEM_UNIT = Path("/etc/systemd/system/sportstrack.service")
+SERVICE_URL = "https://github.com/NikzuPuhelin/Sportstrack"
+
+# the service of the old name (ReplayMaster, before 0.12), which `install` replaces
+LEGACY_NAME = LEGACY_APP_DIR
+LEGACY_SYSTEM_STATE = Path("/var/lib/replaymaster")
+LEGACY_SYSTEM_CACHE = Path("/var/cache/replaymaster")
+LEGACY_SYSTEM_ENV = Path("/etc/replaymaster/replaymaster.env")
+LEGACY_SYSTEM_UNIT = Path("/etc/systemd/system/replaymaster.service")
+KEEP_BEHIND = (
+    "venv",
+)  # in the old folders and not moved: the old installation's Python environment
 
 
 class ServiceError(RuntimeError):
@@ -79,24 +99,51 @@ class ServiceSpec:
         return (
             SYSTEM_ENV
             if self.system
-            else self.home / ".config" / "replaymaster" / "replaymaster.env"
+            else self.home / ".config" / SERVICE_NAME / f"{SERVICE_NAME}.env"
         )
 
     @property
     def state_dir(self) -> Path:
-        return SYSTEM_STATE if self.system else self.home / ".local" / "share" / "replaymaster"
+        return SYSTEM_STATE if self.system else self.home / ".local" / "share" / SERVICE_NAME
 
     @property
     def config_dir(self) -> Path:
-        return SYSTEM_STATE / "config" if self.system else self.home / ".config" / "replaymaster"
+        return SYSTEM_STATE / "config" if self.system else self.home / ".config" / SERVICE_NAME
 
     @property
     def cache_dir(self) -> Path:
-        return SYSTEM_CACHE if self.system else self.home / ".cache" / "replaymaster"
+        return SYSTEM_CACHE if self.system else self.home / ".cache" / SERVICE_NAME
 
     @property
     def sessions(self) -> Path:
         return self.sessions_dir or self.state_dir / "sessions"
+
+    # ---- where the service of the old name had them
+    @property
+    def legacy_unit_path(self) -> Path:
+        return (
+            LEGACY_SYSTEM_UNIT
+            if self.system
+            else self.home / ".config" / "systemd" / "user" / f"{LEGACY_NAME}.service"
+        )
+
+    @property
+    def legacy_env_path(self) -> Path:
+        return (
+            LEGACY_SYSTEM_ENV
+            if self.system
+            else self.home / ".config" / LEGACY_NAME / f"{LEGACY_NAME}.env"
+        )
+
+    def legacy_folders(self) -> list[tuple[Path, Path]]:
+        """``(old folder, new folder)`` for each folder whose files move over."""
+        if self.system:
+            return [(LEGACY_SYSTEM_STATE, self.state_dir), (LEGACY_SYSTEM_CACHE, self.cache_dir)]
+        return [
+            (self.home / ".local" / "share" / LEGACY_NAME, self.state_dir),
+            (self.home / ".config" / LEGACY_NAME, self.config_dir),
+            (self.home / ".cache" / LEGACY_NAME, self.cache_dir),
+        ]
 
 
 # ----------------------------------------------------------------------------- the files
@@ -104,48 +151,45 @@ class ServiceSpec:
 
 def build_env(spec: ServiceSpec) -> str:
     """The settings file: the values the service runs with, and every other setting as a comment."""
+    p = PREFIX
     values = {
-        "REPLAYMASTER_HOST": spec.host,
-        "REPLAYMASTER_PORT": str(spec.port),
-        "REPLAYMASTER_CONFIG_DIR": str(spec.config_dir),
-        "REPLAYMASTER_DATA_DIR": str(spec.state_dir),
-        "REPLAYMASTER_MODELS_DIR": str(spec.state_dir / "models"),
-        "REPLAYMASTER_CACHE_DIR": str(spec.cache_dir),
-        "REPLAYMASTER_SESSIONS_DIR": str(spec.sessions),
-        "REPLAYMASTER_LOG_LEVEL": "info",
+        f"{p}HOST": spec.host,
+        f"{p}PORT": str(spec.port),
+        f"{p}CONFIG_DIR": str(spec.config_dir),
+        f"{p}DATA_DIR": str(spec.state_dir),
+        f"{p}MODELS_DIR": str(spec.state_dir / "models"),
+        f"{p}CACHE_DIR": str(spec.cache_dir),
+        f"{p}SESSIONS_DIR": str(spec.sessions),
+        f"{p}LOG_LEVEL": "info",
         **spec.extra_env,
     }
     if spec.autostart:
-        values["REPLAYMASTER_AUTOSTART"] = "1"
+        values[f"{p}AUTOSTART"] = "1"
+    ctl = "sudo systemctl" if spec.system else "systemctl --user"
     lines = [
-        "# ReplayMaster backend settings - read by systemd when the service starts.",
-        "# Change a value, then: "
-        + (
-            "sudo systemctl restart replaymaster"
-            if spec.system
-            else "systemctl --user restart replaymaster"
-        ),
+        "# Sportstrack backend settings - read by systemd when the service starts.",
+        f"# Change a value, then: {ctl} restart {SERVICE_NAME}",
         "# Every setting is described in docs/backend.md.",
         "# The service may write to its state folders and to the sessions folder named in the unit; a sessions",
-        "# folder somewhere else also needs ReadWritePaths= (systemctl edit replaymaster).",
+        f"# folder somewhere else also needs ReadWritePaths= (systemctl edit {SERVICE_NAME}).",
         "",
     ]
     lines += [f"{key}={value}" for key, value in values.items()]
     lines += [
         "",
-        "# Reachable from the network? Set REPLAYMASTER_HOST=0.0.0.0: an access token is then required; it is made",
-        "# once and kept in the token file (REPLAYMASTER_TOKEN_FILE, default <config dir>/token).  The link that",
+        f"# Reachable from the network? Set {p}HOST=0.0.0.0: an access token is then required; it is made",
+        f"# once and kept in the token file ({p}TOKEN_FILE, default <config dir>/token).  The link that",
         f"# signs a browser in: sportstrack token --url --env-file {spec.env_path}",
-        "# REPLAYMASTER_TOKEN_FILE=",
-        "# REPLAYMASTER_TOKEN=",
-        "# REPLAYMASTER_ALLOW_HOSTS=replay.example.com",
+        f"# {p}TOKEN_FILE=",
+        f"# {p}TOKEN=",
+        f"# {p}ALLOW_HOSTS=replay.example.com",
         "# Start tracking by itself on every camera and stream that is connected:",
-        "# REPLAYMASTER_AUTOSTART=1",
-        "# REPLAYMASTER_AUTOSTART_RECORD=1",
+        f"# {p}AUTOSTART=1",
+        f"# {p}AUTOSTART_RECORD=1",
         "# Be ready (/readyz) even without the models (a demo-only backend):",
-        "# REPLAYMASTER_REQUIRE_MODELS=0",
+        f"# {p}REQUIRE_MODELS=0",
         "# A mirror inside your network for the model files (they are checked against their checksums):",
-        "# REPLAYMASTER_MODELS_URL=",
+        f"# {p}MODELS_URL=",
         "",
     ]
     return "\n".join(lines)
@@ -157,8 +201,8 @@ def build_unit(spec: ServiceSpec) -> str:
     sessions = spec.sessions
     lines = [
         "[Unit]",
-        "Description=ReplayMaster tracking backend",
-        "Documentation=https://github.com/NikzuPuhelin/ReplayMaster",
+        "Description=Sportstrack tracking backend",
+        f"Documentation={SERVICE_URL}",
         "After=network-online.target",
         "Wants=network-online.target",
         "",
@@ -183,7 +227,7 @@ def build_unit(spec: ServiceSpec) -> str:
         lines += [
             f"StateDirectory={SYSTEM_STATE.name}",
             f"CacheDirectory={SYSTEM_CACHE.name}",
-            "WorkingDirectory=/var/lib/replaymaster",
+            f"WorkingDirectory={SYSTEM_STATE}",
             "UMask=0027",
         ]
     if spec.harden:
@@ -260,6 +304,153 @@ def _create_user(run: Runner) -> str | None:
     return f"created the user {SYSTEM_USER}"
 
 
+# ----------------------------------------------------------------------------- the service of the old name
+
+
+def _carry_settings(text: str, renames: Sequence[tuple[Path, Path]]) -> str:
+    """A settings file (or a drop-in) of the old name, for the new one: the variables renamed
+    (``REPLAYMASTER_`` -> ``SPORTSTRACK_``), the files and folders that moved changed to where they are now and the
+    old name gone from the comments - every value of yours kept (a folder of your own keeps its name)."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        for old, new in renames:
+            line = re.sub(re.escape(str(old)) + r"(?=[/\s\"']|$)", lambda _m, to=str(new): to, line)
+        line = re.sub(r"\b" + LEGACY_PREFIX + r"(?=[A-Z])", PREFIX, line)
+        if line.lstrip().startswith("#"):
+            line = line.replace("ReplayMaster", "Sportstrack")
+            line = re.sub(
+                r"(systemctl(?: --user)? [a-z-]+) " + LEGACY_NAME + r"\b",
+                r"\1 " + SERVICE_NAME,
+                line,
+            )
+        out.append(line)
+    return "".join(out)
+
+
+def _move_into(old: Path, new: Path, skip: Sequence[str] = ()) -> tuple[list[str], list[str]]:
+    """Move what is in ``old`` into ``new``; ``old`` goes when it is empty.  Returns the names moved and the
+    names left behind because ``new`` has them already (nothing is overwritten)."""
+    moved: list[str] = []
+    kept: list[str] = []
+    new.mkdir(parents=True, exist_ok=True)
+    for child in sorted(old.iterdir()):
+        if child.name in skip:
+            continue
+        target = new / child.name
+        if target.exists() or target.is_symlink():
+            kept.append(child.name)
+            continue
+        shutil.move(str(child), str(target))
+        moved.append(child.name)
+    with contextlib.suppress(OSError):
+        old.rmdir()
+    return moved, kept
+
+
+def _chown_tree(path: Path, user: str) -> None:
+    """Give ``path`` and all in it to ``user`` - links themselves, never what they point to (this runs as root over
+    folders another user could write to)."""
+    import grp
+    import pwd
+
+    uid, gid = pwd.getpwnam(user).pw_uid, grp.getgrnam(user).gr_gid
+    os.chown(path, uid, gid, follow_symlinks=False)
+    for root, dirs, files in os.walk(path):
+        for name in (*dirs, *files):
+            os.chown(os.path.join(root, name), uid, gid, follow_symlinks=False)
+
+
+def _owner(path: Path) -> str | None:
+    try:
+        import pwd
+
+        return pwd.getpwuid(path.stat().st_uid).pw_name
+    except (ImportError, KeyError, OSError):
+        return None
+
+
+def _setting(env_file: Path, name: str) -> str | None:
+    """A value of a settings file (``SPORTSTRACK_<name>=...``), unquoted."""
+    try:
+        text = env_file.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key == PREFIX + name:
+            return value.strip().strip("'\"") or None
+    return None
+
+
+def replace_legacy(
+    spec: ServiceSpec,
+    *,
+    run: Runner = subprocess.run,
+    is_root: Callable[[], bool] = lambda: os.geteuid() == 0,
+) -> list[str]:
+    """Replace the service of the old name (ReplayMaster), if there is one in this scope: stop and remove it,
+    carry its settings file and drop-ins over and move its files into the new folders (for the system service:
+    owned by the new service user).  Returns what was done, one line each; nothing when there was nothing."""
+    unit, env_file = spec.legacy_unit_path, spec.legacy_env_path
+    pairs = spec.legacy_folders()
+    folders = [(old, new) for old, new in pairs if old.is_dir()]
+    dropins, new_dropins = Path(f"{unit}.d"), Path(f"{spec.unit_path}.d")
+    if not (unit.exists() or env_file.exists() or folders or dropins.is_dir()):
+        return []
+    done: list[str] = []
+    had_service = unit.exists()
+    if had_service:
+        _run(run, [*_ctl(spec), "disable", "--now", LEGACY_NAME], check=False)
+        unit.unlink()
+        done.append(f"stopped and removed the service of the old name ({unit})")
+    renames = [(env_file, spec.env_path), *pairs]
+    if env_file.exists():
+        if spec.env_path.exists():
+            done.append(
+                f"kept your settings in {spec.env_path}; the old ones are still in {env_file}"
+            )
+        else:
+            spec.env_path.parent.mkdir(parents=True, exist_ok=True)
+            spec.env_path.write_text(
+                _carry_settings(env_file.read_text(encoding="utf-8"), renames), encoding="utf-8"
+            )
+            os.chmod(spec.env_path, 0o640 if spec.system else 0o600)
+            if spec.system and is_root():
+                shutil.chown(spec.env_path, group=SYSTEM_USER)
+            env_file.unlink()
+            with contextlib.suppress(OSError):
+                env_file.parent.rmdir()  # its folder, when that is now empty
+            done.append(
+                f"carried your settings over to {spec.env_path} ({LEGACY_PREFIX}* is now {PREFIX}*)"
+            )
+    if dropins.is_dir() and not new_dropins.exists():
+        new_dropins.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(dropins), str(new_dropins))
+        for conf in sorted(new_dropins.glob("*.conf")):
+            conf.write_text(
+                _carry_settings(conf.read_text(encoding="utf-8"), renames), encoding="utf-8"
+            )
+        done.append(f"carried your drop-ins over to {new_dropins}")
+    for old, new in folders:
+        moved, kept = _move_into(old, new, skip=(*KEEP_BEHIND, env_file.name))
+        if moved:
+            done.append(f"moved {', '.join(moved)} from {old} to {new}")
+        if kept:
+            done.append(f"left {', '.join(kept)} in {old}: {new} has them already")
+        if spec.system and is_root() and moved:
+            _chown_tree(new, SYSTEM_USER)
+    if spec.system and is_root():
+        # a sessions folder of your own that the old service user owned: the new one has to write in it
+        sessions = _setting(spec.env_path, "SESSIONS_DIR")
+        folder = Path(sessions) if sessions else None
+        if folder is not None and folder.is_dir() and _owner(folder) == LEGACY_NAME:
+            _chown_tree(folder, SYSTEM_USER)
+            done.append(f"gave {folder} to the service user {SYSTEM_USER}")
+    if spec.system and had_service:
+        done.append(f"the old service user is not used any more: sudo userdel {LEGACY_NAME}")
+    return done
+
+
 def install(
     spec: ServiceSpec,
     *,
@@ -280,6 +471,7 @@ def install(
         note = _create_user(run)
         if note:
             done.append(note)
+    done += replace_legacy(spec, run=run, is_root=is_root)
     for folder in (spec.unit_path.parent, spec.env_path.parent):
         folder.mkdir(parents=True, exist_ok=True)
     spec.unit_path.write_text(build_unit(spec), encoding="utf-8")
@@ -317,6 +509,12 @@ def uninstall(spec: ServiceSpec, *, purge: bool = False, run: Runner = subproces
         if path.exists():
             path.unlink()
             done.append(f"removed {path}")
+    if spec.legacy_unit_path.exists():  # the service of the old name, never replaced
+        _run(run, [*_ctl(spec), "disable", "--now", LEGACY_NAME], check=False)
+        for path in (spec.legacy_unit_path, *((spec.legacy_env_path,) if purge else ())):
+            if path.exists():
+                path.unlink()
+                done.append(f"removed {path} (the old name)")
     _run(run, [*_ctl(spec), "daemon-reload"], check=False)
     if purge and spec.system and SYSTEM_STATE.exists():
         done.append(

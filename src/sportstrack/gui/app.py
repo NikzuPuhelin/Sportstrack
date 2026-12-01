@@ -60,7 +60,7 @@ from .prefs import PrefsStore, cache_dir, tunables_payload
 
 logger = logging.getLogger(__name__)
 
-APP_NAME = "ReplayMaster"
+APP_NAME = "Sportstrack"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY = 1_000_000
 CSP = (
@@ -742,7 +742,7 @@ def _copy_exactly(src: Any, dst: Any, length: int, chunk: int = 1 << 20) -> None
 def _make_handler(app: GuiApp):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        server_version = "ReplayMaster"
+        server_version = "Sportstrack"
 
         def log_message(self, fmt: str, *args: Any) -> None:
             logger.debug("%s - %s", self.address_string(), fmt % args)

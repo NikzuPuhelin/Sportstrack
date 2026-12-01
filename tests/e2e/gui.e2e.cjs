@@ -1,4 +1,4 @@
-/* Browser end-to-end test of the ReplayMaster GUI (Playwright + Chromium).
+/* Browser end-to-end test of the Sportstrack GUI (Playwright + Chromium).
    usage: node gui.e2e.cjs <base-url> <json: {session2d: "<id>"}>  [screenshot-dir]  */
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
@@ -63,7 +63,7 @@ const canvasInk = (page, sel) => page.evaluate((s) => {
     await page.goto(`${BASE}/#/live`);
     await page.waitForSelector(".stage-empty");
     assert.equal(await page.locator(".rail-link").count(), 4);
-    assert.equal(await page.title(), "Live · ReplayMaster");
+    assert.equal(await page.title(), "Live · Sportstrack");
     assert.equal(await page.locator(".rail-link[aria-current=page]").innerText(), "Live");
     assert.match(await page.locator(".pill").first().innerText(), /Idle/);
     await shot("live-idle");

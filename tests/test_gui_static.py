@@ -80,7 +80,7 @@ def test_page_is_csp_clean():
         "inline <script> would be blocked by the CSP"
     )
     assert not re.search(r"\son[a-z]+\s*=", html) and "style=" not in html
-    assert '<meta name="viewport"' in html and "<title>ReplayMaster</title>" in html
+    assert '<meta name="viewport"' in html and "<title>Sportstrack</title>" in html
     assert 'src="/js/boot.js"' in html and 'type="module" src="/js/main.js"' in html
 
 

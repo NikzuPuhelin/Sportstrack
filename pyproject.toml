@@ -20,9 +20,9 @@ gpu = [  # video models on an NVIDIA GPU (`sportstrack aivideo run --engine loca
 all = ["ultralytics", "sahi", "rerun-sdk"]
 
 [project.urls]
-Homepage = "https://github.com/NikzuPuhelin/ReplayMaster"
-Issues = "https://github.com/NikzuPuhelin/ReplayMaster/issues"
-Changelog = "https://github.com/NikzuPuhelin/ReplayMaster/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/NikzuPuhelin/Sportstrack"
+Issues = "https://github.com/NikzuPuhelin/Sportstrack/issues"
+Changelog = "https://github.com/NikzuPuhelin/Sportstrack/blob/main/CHANGELOG.md"
 
 [project.scripts]
 sportstrack = "sportstrack.cli:main"

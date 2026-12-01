@@ -1,4 +1,4 @@
-"""ReplayMaster's graphical interface: a local web app (``sportstrack gui``).
+"""Sportstrack's graphical interface: a local web app (``sportstrack gui``).
 
 The app is served from this machine by the standard library alone and opens in any browser (or as a
 standalone window in Chromium-based browsers).  It drives the same live-capture sessions as

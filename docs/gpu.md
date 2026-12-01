@@ -3,7 +3,7 @@
 A pack ([AI replays](ai-replay.md)) is the tracking turned into what a video model takes. Turning it into video needs a
 model on a GPU - and "an NVIDIA GPU" covers a 4 GB GTX 1050 Ti from 2016 and a 141 GB H200. The same model does not
 run the same way on both: it needs a PyTorch build with kernels for that generation, a number format the card
-computes in, and weights that fit in its memory. This page is how ReplayMaster bridges that gap - and what it
+computes in, and weights that fit in its memory. This page is how Sportstrack bridges that gap - and what it
 could not check.
 
 ```bash

@@ -40,7 +40,7 @@ def open_in_browser(url: str, app_mode: bool = False) -> str:
             exe = shutil.which(name)
             if exe:
                 subprocess.Popen(
-                    [exe, f"--app={url}", "--class=ReplayMaster", "--window-size=1440,900"],
+                    [exe, f"--app={url}", "--class=Sportstrack", "--window-size=1440,900"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                 )  # fmt: skip
                 return "app window"
@@ -124,15 +124,18 @@ def _quote(arg: str) -> str:
 def install_launcher(
     data_home: str | Path | None = None, command: list[str] | None = None
 ) -> list[Path]:
-    """Install a ``.desktop`` entry and icon so ReplayMaster shows up in the application menu.
+    """Install a ``.desktop`` entry and icon so Sportstrack shows up in the application menu.
 
     Everything goes under ``$XDG_DATA_HOME`` (``~/.local/share``); nothing needs root.
     """
     base = Path(data_home or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     exe = shutil.which("sportstrack")
     cmd = command or ([exe] if exe else [sys.executable, "-m", "sportstrack"])
-    entry = base / "applications" / "replaymaster.desktop"
-    icon = base / "icons" / "hicolor" / "scalable" / "apps" / "replaymaster.svg"
+    entry = base / "applications" / "sportstrack.desktop"
+    icon = base / "icons" / "hicolor" / "scalable" / "apps" / "sportstrack.svg"
+    # the entry and icon of the old name (ReplayMaster, before 0.12): one entry in the menu, not two
+    for old in (entry.with_name("replaymaster.desktop"), icon.with_name("replaymaster.svg")):
+        old.unlink(missing_ok=True)
     entry.parent.mkdir(parents=True, exist_ok=True)
     icon.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(STATIC_DIR / "favicon.svg", icon)
@@ -143,7 +146,7 @@ def install_launcher(
         "GenericName=Sports tracking\n"
         "Comment=Multi-camera sports tracking, live and replay\n"
         f"Exec={' '.join(_quote(c) for c in [*cmd, 'gui', '--app', '--quit-when-closed'])}\n"
-        "Icon=replaymaster\n"
+        "Icon=sportstrack\n"
         "Terminal=false\n"
         "Categories=AudioVideo;Video;Sports;\n"
         f"StartupWMClass={APP_NAME}\n",

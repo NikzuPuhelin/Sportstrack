@@ -1,37 +1,42 @@
 #!/usr/bin/env bash
-# ReplayMaster backend installer.
+# Sportstrack backend installer.
 #
 #   ./packaging/install.sh                      from a checkout: installs this version
-#   curl -fsSL https://raw.githubusercontent.com/NikzuPuhelin/ReplayMaster/main/packaging/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/NikzuPuhelin/Sportstrack/main/packaging/install.sh | sudo bash
 #   ./packaging/install.sh --help               every option
 #
 # What it does, in order (and can be run again at any time: it updates what is there and keeps your settings):
 #   1. a Python environment of its own (a venv) - nothing is installed into the system Python
-#   2. ReplayMaster and, unless --without-models, the detection stack (PyTorch, Ultralytics)
+#   2. Sportstrack and, unless --without-models, the detection stack (PyTorch, Ultralytics)
 #   3. the `sportstrack` command on your PATH
 #   4. a systemd service with its settings file (unless --no-service)
 #   5. the model files, downloaded and checked against their checksums (unless --no-weights)
 #   6. a readiness check, then the service is started and asked whether it is up
 #
 # Remove it again with:  ./packaging/install.sh --uninstall     (--purge: also settings and models)
+#
+# An installation of the project's old name (ReplayMaster, before 0.12) is taken over: its service is replaced, its
+# settings and files move to the new folders and its Python environment is removed.
 
 set -eEuo pipefail
 umask 022 # the service user must be able to read what root installs
 
-REPO="NikzuPuhelin/ReplayMaster"
+REPO="NikzuPuhelin/Sportstrack"
+LEGACY_NAME="replaymaster" # the project's name before 0.12: an installation of that name is taken over
 MIN_PYTHON="3.10"
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-Installs the ReplayMaster tracking backend: a Python environment, the detection models, a `sportstrack`
-command and (on Linux with systemd) a service that starts at boot / at login.  Safe to run again.
+Installs the Sportstrack tracking backend: a Python environment, the detection models, a `sportstrack`
+command and (on Linux with systemd) a service that starts at boot / at login.  Safe to run again; an
+installation of the old name (ReplayMaster) is taken over.
 
 Where
-  --system            for every user, as root: /opt/replaymaster, a system service run by its own user
-                      `replaymaster` (default when run as root)
-  --user              for you only, no root: ~/.local/share/replaymaster, a user service (default otherwise)
+  --system            for every user, as root: /opt/sportstrack, a system service run by its own user
+                      `sportstrack` (default when run as root)
+  --user              for you only, no root: ~/.local/share/sportstrack, a user service (default otherwise)
   --prefix DIR        where the Python environment goes (default: see above)
 
 What
@@ -140,8 +145,8 @@ python_hint() {
 
 has_gpu() { have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; }
 
-# systemd is what runs this machine (the test sd_booted() makes); REPLAYMASTER_ASSUME_SYSTEMD=1 is for the tests
-has_systemd() { [ "${REPLAYMASTER_ASSUME_SYSTEMD:-}" = 1 ] || { [ -d /run/systemd/system ] && have systemctl; }; }
+# systemd is what runs this machine (the test sd_booted() makes); SPORTSTRACK_ASSUME_SYSTEMD=1 is for the tests
+has_systemd() { [ "${SPORTSTRACK_ASSUME_SYSTEMD:-}" = 1 ] || { [ -d /run/systemd/system ] && have systemctl; }; }
 
 # absolute_path PATH: PATH made absolute (it must exist)
 absolute_path() {
@@ -174,39 +179,87 @@ spec_with_extras() {
   esac
 }
 
+# ----------------------------------------------------------------------------- the old name
+
+# legacy_prefix: where an installation of the old name keeps its Python environment
+legacy_prefix() {
+  if [ "$MODE" = system ]; then
+    printf '%s' "/opt/$LEGACY_NAME"
+  else
+    printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/$LEGACY_NAME/venv"
+  fi
+}
+
+# legacy_unit: the unit file of a service of the old name
+legacy_unit() {
+  if [ "$MODE" = system ]; then
+    printf '%s' "/etc/systemd/system/$LEGACY_NAME.service"
+  else
+    printf '%s' "$HOME/.config/systemd/user/$LEGACY_NAME.service"
+  fi
+}
+
+# remove_legacy_env: the Python environment of an installation of the old name, once this one is in place (the
+# service step has replaced its service and moved its files; one that still runs from it is left alone)
+remove_legacy_env() {
+  local old
+  old="$(legacy_prefix)"
+  if [ "$old" = "$PREFIX" ] || [ ! -f "$old/pyvenv.cfg" ]; then return 0; fi
+  step "The installation of the old name (ReplayMaster)"
+  if [ -f "$(legacy_unit)" ] && [ "$DRY_RUN" = 0 ]; then
+    note "its service still runs from $old, so that stays: \`sportstrack service install --$MODE\` replaces the service, then run this again"
+    return 0
+  fi
+  run rm -rf "$old"
+  if [ "$MODE" = user ] && [ "$DRY_RUN" = 0 ]; then
+    rmdir "$(dirname "$old")" 2>/dev/null || true # the old folder, when nothing else is left in it
+  fi
+  say "  removed its Python environment: $old"
+}
+
 # ----------------------------------------------------------------------------- uninstall
 
 uninstall() {
-  local sc="$PREFIX/bin/sportstrack" unit env_file state link
-  step "Removing ReplayMaster ($MODE)"
+  local sc="$PREFIX/bin/sportstrack" unit env_file state link old_prefix old_unit old_env old_state
+  step "Removing Sportstrack ($MODE)"
   case "$PREFIX" in
     "" | / | /usr | /usr/local | /opt | /home | "$HOME") die "refusing to remove $PREFIX" ;;
   esac
+  old_prefix="$(legacy_prefix)"
+  old_unit="$(legacy_unit)"
   if [ "$MODE" = system ]; then
     [ "$(id -u)" = 0 ] || [ "$DRY_RUN" = 1 ] || die "--system needs root: run it with sudo"
-    unit=/etc/systemd/system/replaymaster.service
-    env_file=/etc/replaymaster/replaymaster.env
-    state=/var/lib/replaymaster
+    unit=/etc/systemd/system/sportstrack.service
+    env_file=/etc/sportstrack/sportstrack.env
+    state=/var/lib/sportstrack
     link=/usr/local/bin/sportstrack
+    old_env="/etc/$LEGACY_NAME/$LEGACY_NAME.env"
+    old_state="/var/lib/$LEGACY_NAME"
   else
-    unit="$HOME/.config/systemd/user/replaymaster.service"
-    env_file="$HOME/.config/replaymaster/replaymaster.env"
-    state="${XDG_DATA_HOME:-$HOME/.local/share}/replaymaster"
+    unit="$HOME/.config/systemd/user/sportstrack.service"
+    env_file="$HOME/.config/sportstrack/sportstrack.env"
+    state="${XDG_DATA_HOME:-$HOME/.local/share}/sportstrack"
     link="$HOME/.local/bin/sportstrack"
+    old_env="$HOME/.config/$LEGACY_NAME/$LEGACY_NAME.env"
+    old_state="${XDG_DATA_HOME:-$HOME/.local/share}/$LEGACY_NAME"
   fi
-  if [ -x "$sc" ]; then
+  if [ -x "$sc" ]; then # (it removes a service of the old name too)
     local args=(service uninstall "--$MODE")
     [ "$PURGE" = 1 ] && args+=(--purge)
     run "$sc" "${args[@]}" || warn "the service could not be removed with $sc"
-  elif [ -f "$unit" ]; then
-    local ctl=(systemctl)
+  else
+    local ctl=(systemctl) name u e
     [ "$MODE" = user ] && ctl+=(--user)
-    run "${ctl[@]}" disable --now replaymaster || true
-    run rm -f "$unit"
-    [ "$PURGE" = 1 ] && run rm -f "$env_file"
-    run "${ctl[@]}" daemon-reload || true
+    for name in sportstrack "$LEGACY_NAME"; do
+      if [ "$name" = sportstrack ]; then u="$unit" e="$env_file"; else u="$old_unit" e="$old_env"; fi
+      [ -f "$u" ] || continue
+      run "${ctl[@]}" disable --now "$name" || true
+      run rm -f "$u"
+      [ "$PURGE" = 1 ] && run rm -f "$e"
+      run "${ctl[@]}" daemon-reload || true
+    done
   fi
-  if [ -L "$link" ] && [ "$(readlink "$link")" = "$sc" ]; then
+  if [ -L "$link" ] && { [ "$(readlink "$link")" = "$sc" ] || [ "$(readlink "$link")" = "$old_prefix/bin/sportstrack" ]; }; then
     run rm -f "$link"
   fi
   if [ -d "$PREFIX" ]; then
@@ -214,18 +267,32 @@ uninstall() {
     run rm -rf "$PREFIX"
     say "  removed $PREFIX"
   fi
+  if [ "$old_prefix" != "$PREFIX" ] && [ -f "$old_prefix/pyvenv.cfg" ]; then
+    run rm -rf "$old_prefix"
+    say "  removed $old_prefix (the old name)"
+  fi
   if [ "$PURGE" = 1 ]; then
+    local gone=() p
     if [ "$MODE" = system ]; then
-      run rm -rf /etc/replaymaster /var/cache/replaymaster "$state/config" "$state/models"
+      gone=(/etc/sportstrack /var/cache/sportstrack "$state/config" "$state/models")
+      for p in "/etc/$LEGACY_NAME" "/var/cache/$LEGACY_NAME" "$old_state/config" "$old_state/models"; do
+        if [ -e "$p" ]; then gone+=("$p"); fi
+      done
     else
-      run rm -rf "$HOME/.config/replaymaster" "$HOME/.cache/replaymaster" "$state/models"
+      gone=("$HOME/.config/sportstrack" "$HOME/.cache/sportstrack" "$state/models")
+      for p in "$HOME/.config/$LEGACY_NAME" "$HOME/.cache/$LEGACY_NAME" "$old_state/models"; do
+        if [ -e "$p" ]; then gone+=("$p"); fi
+      done
     fi
+    run rm -rf "${gone[@]}"
     say "  removed the settings, the access token, the models and the cache"
   fi
   say
   say "Your sessions were not touched: ${SESSIONS:-$state/sessions}"
+  if [ -d "$old_state/sessions" ]; then say "  (and those from before the rename: $old_state/sessions)"; fi
   if [ "$MODE" = system ]; then
-    say "(the service user \`replaymaster\` stays; remove it with: sudo userdel replaymaster)"
+    say "(the service user \`sportstrack\` stays; remove it with: sudo userdel sportstrack)"
+    if id "$LEGACY_NAME" >/dev/null 2>&1; then say "(so does the old one: sudo userdel $LEGACY_NAME)"; fi
   fi
 }
 
@@ -237,7 +304,7 @@ install() {
   local envopt=() doctor_opts=() ctl=(systemctl)
   [ "$MODE" = user ] && ctl+=(--user)
 
-  step "ReplayMaster backend installer"
+  step "Sportstrack backend installer"
   py="$(find_python)" || {
     printf 'error: Python %s or newer was not found.\n' "$MIN_PYTHON" >&2
     python_hint >&2
@@ -284,7 +351,7 @@ install() {
     note "a few hundred MB: this takes a minute or two"
     run "${pip[@]}" install --quiet torch torchvision --index-url https://download.pytorch.org/whl/cpu
   fi
-  if [ "$WITH_MODELS" = 1 ]; then step "2. ReplayMaster and the detection stack"; else step "2. ReplayMaster"; fi
+  if [ "$WITH_MODELS" = 1 ]; then step "2. Sportstrack and the detection stack"; else step "2. Sportstrack"; fi
   local extras="" pip_source="$SOURCE"
   if [ "$WITH_MODELS" = 1 ]; then extras="models"; fi
   if [ "$VIDEO_MODELS" = 1 ]; then extras="${extras:+$extras,}gpu"; fi
@@ -356,7 +423,7 @@ install() {
   # ---- 4. the service
   step "4. Service"
   if [ "$WITH_SERVICE" = 1 ]; then
-    if [ "$MODE" = system ]; then env_file=/etc/replaymaster/replaymaster.env; else env_file="$HOME/.config/replaymaster/replaymaster.env"; fi
+    if [ "$MODE" = system ]; then env_file=/etc/sportstrack/sportstrack.env; else env_file="$HOME/.config/sportstrack/sportstrack.env"; fi
     if [ -f "$env_file" ]; then have_env=1; fi
     local svc=("$sc" service install "--$MODE")
     [ -n "$LISTEN" ] && svc+=(--listen "$LISTEN")
@@ -380,6 +447,8 @@ install() {
     say "  skipped"
   fi
 
+  remove_legacy_env
+
   # ---- 5. the model files
   step "5. Model files"
   if [ "$WITH_MODELS" = 1 ] && [ "$FETCH_WEIGHTS" = 1 ]; then
@@ -387,8 +456,8 @@ install() {
     [ -n "$WEIGHTS_FROM" ] && fetch+=(--from "$WEIGHTS_FROM")
     if run "${fetch[@]}" ${envopt[@]+"${envopt[@]}"}; then
       if [ "$DRY_RUN" = 0 ]; then models_dir="$("$sc" models path ${envopt[@]+"${envopt[@]}"})"; fi
-      if [ "$MODE" = system ] && [ -n "$models_dir" ] && id replaymaster >/dev/null 2>&1; then
-        chown -R replaymaster:replaymaster "$models_dir" # (so the service may add models itself)
+      if [ "$MODE" = system ] && [ -n "$models_dir" ] && id sportstrack >/dev/null 2>&1; then
+        chown -R sportstrack:sportstrack "$models_dir" # (so the service may add models itself)
       fi
     else
       warn "the model files could not be downloaded. Retry with: sportstrack models fetch ${envopt[*]:-}"
@@ -408,14 +477,14 @@ install() {
 
   if [ "$service_ok" = 1 ] && [ "$START" = 1 ]; then
     step "7. Starting the service"
-    if run "${ctl[@]}" restart replaymaster; then
+    if run "${ctl[@]}" restart sportstrack; then
       if [ "$DRY_RUN" = 1 ]; then
         run "$sc" health --wait 90 ${envopt[@]+"${envopt[@]}"}
       elif "$sc" health --wait 90 ${envopt[@]+"${envopt[@]}"}; then
         started=1
         "$sc" health --ready ${envopt[@]+"${envopt[@]}"} || note "alive, but not ready yet: see the check above (sportstrack doctor)"
       else
-        warn "the service did not come up: ${ctl[*]} status replaymaster   |   journalctl $([ "$MODE" = user ] && printf %s '--user ')-u replaymaster -n 50"
+        warn "the service did not come up: ${ctl[*]} status sportstrack   |   journalctl $([ "$MODE" = user ] && printf %s '--user ')-u sportstrack -n 50"
       fi
     fi
   fi
@@ -426,14 +495,14 @@ install() {
     exit 0
   fi
   step "Done"
-  say "  ReplayMaster is installed in $PREFIX"
+  say "  Sportstrack is installed in $PREFIX"
   say "  command:   sportstrack     ($link)"
   if [ "$service_ok" = 1 ]; then
-    local ctl_text="sudo systemctl" log_text="journalctl -u replaymaster -f" state_text="not running"
-    if [ "$MODE" = user ]; then ctl_text="systemctl --user"; log_text="journalctl --user -u replaymaster -f"; fi
+    local ctl_text="sudo systemctl" log_text="journalctl -u sportstrack -f" state_text="not running"
+    if [ "$MODE" = user ]; then ctl_text="systemctl --user"; log_text="journalctl --user -u sportstrack -f"; fi
     if [ "$started" = 1 ]; then state_text="running"; fi
-    say "  service:   replaymaster ($MODE), $state_text"
-    say "  settings:  $env_file     (change, then: $ctl_text restart replaymaster)"
+    say "  service:   sportstrack ($MODE), $state_text"
+    say "  settings:  $env_file     (change, then: $ctl_text restart sportstrack)"
     say "  logs:      $log_text"
     say "  check:     sportstrack doctor --env-file $env_file"
     say "  link:      sportstrack token --url --env-file $env_file     (the address to open; it carries the access token when the backend listens on the network)"
@@ -443,7 +512,7 @@ install() {
       if [ -n "$link_url" ]; then say "  open:      $link_url"; fi
     fi
   else
-    say "  start it:  sportstrack serve        (settings: REPLAYMASTER_* variables, see docs/backend.md)"
+    say "  start it:  sportstrack serve        (settings: SPORTSTRACK_* variables, see docs/backend.md)"
   fi
   say "  update:    run this installer again"
   say "  remove:    $SELF --uninstall      (--purge: also settings and models; as root for a system install)"
@@ -532,7 +601,7 @@ main() {
     if [ "$(id -u)" = 0 ]; then MODE=system; else MODE=user; fi
   fi
   if [ -z "$PREFIX" ]; then
-    if [ "$MODE" = system ]; then PREFIX=/opt/replaymaster; else PREFIX="${XDG_DATA_HOME:-$HOME/.local/share}/replaymaster/venv"; fi
+    if [ "$MODE" = system ]; then PREFIX=/opt/sportstrack; else PREFIX="${XDG_DATA_HOME:-$HOME/.local/share}/sportstrack/venv"; fi
   fi
 
   if [ "$UNINSTALL" = 1 ]; then

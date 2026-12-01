@@ -39,9 +39,9 @@ def test_loopback_detection(host, expected):
 
 def test_launcher_files(tmp_path):
     entry, icon = install_launcher(tmp_path / "share", command=["/usr/bin/sportstrack"])
-    assert entry == tmp_path / "share" / "applications" / "replaymaster.desktop"
+    assert entry == tmp_path / "share" / "applications" / "sportstrack.desktop"
     assert (
-        icon == tmp_path / "share" / "icons" / "hicolor" / "scalable" / "apps" / "replaymaster.svg"
+        icon == tmp_path / "share" / "icons" / "hicolor" / "scalable" / "apps" / "sportstrack.svg"
     )
     assert icon.read_text().lstrip().startswith("<svg")
     cp = configparser.ConfigParser(interpolation=None)
@@ -50,12 +50,12 @@ def test_launcher_files(tmp_path):
     d = cp["Desktop Entry"]
     assert (
         d["Type"] == "Application"
-        and d["Name"] == "ReplayMaster"
-        and d["Icon"] == "replaymaster"
+        and d["Name"] == "Sportstrack"
+        and d["Icon"] == "sportstrack"
         and d["Terminal"] == "false"
     )
     assert d["Exec"] == "/usr/bin/sportstrack gui --app --quit-when-closed"
-    assert d["StartupWMClass"] == "ReplayMaster" and d["Categories"].endswith(";")
+    assert d["StartupWMClass"] == "Sportstrack" and d["Categories"].endswith(";")
     install_launcher(
         tmp_path / "share", command=["/usr/bin/sportstrack"]
     )  # re-running just overwrites
@@ -71,8 +71,8 @@ def test_launcher_defaults_to_xdg_data_home(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     assert main(["gui", "--install-launcher"]) == 0
     out = capsys.readouterr().out
-    assert "replaymaster.desktop" in out and "application menu" in out
-    assert (tmp_path / "data" / "applications" / "replaymaster.desktop").exists()
+    assert "sportstrack.desktop" in out and "application menu" in out
+    assert (tmp_path / "data" / "applications" / "sportstrack.desktop").exists()
 
 
 # ------------------------------------------------------------------------------- opening a window
@@ -210,3 +210,18 @@ def test_a_running_session_keeps_the_server_alive(monkeypatch):
         monkeypatch.undo()
         stop.set()
         t.join(5)
+
+
+def test_the_menu_entry_of_the_old_name_is_replaced_not_doubled(tmp_path):
+    apps = tmp_path / "applications"
+    icons = tmp_path / "icons/hicolor/scalable/apps"
+    apps.mkdir()
+    icons.mkdir(parents=True)
+    (apps / "replaymaster.desktop").write_text("[Desktop Entry]\nName=ReplayMaster\n")
+    (icons / "replaymaster.svg").write_text("<svg/>")
+    entry, icon = install_launcher(tmp_path, command=["sportstrack"])
+    assert (entry.name, icon.name) == ("sportstrack.desktop", "sportstrack.svg")
+    assert sorted(p.name for p in apps.iterdir()) == ["sportstrack.desktop"]
+    assert sorted(p.name for p in icons.iterdir()) == ["sportstrack.svg"]
+    text = entry.read_text()
+    assert "Name=Sportstrack" in text and "Icon=sportstrack" in text

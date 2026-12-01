@@ -17,7 +17,7 @@ async function request(method, path, body) {
   try {
     res = await fetch(path, init);
   } catch {
-    throw new ApiError("Cannot reach ReplayMaster. Is it still running?", 0);
+    throw new ApiError("Cannot reach Sportstrack. Is it still running?", 0);
   }
   const text = await res.text();
   let data = null;

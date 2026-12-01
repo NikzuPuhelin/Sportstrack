@@ -103,7 +103,7 @@ def test_a_system_install_needs_root(home):
 def test_a_dry_run_shows_the_plan_and_changes_nothing(home):
     result = run_script(
         INSTALL, "--dry-run", "--user", "--prefix", str(home / "venv"), "--cpu", home=home,
-        env={"REPLAYMASTER_ASSUME_SYSTEMD": "1"},
+        env={"SPORTSTRACK_ASSUME_SYSTEMD": "1"},
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
     assert "Dry run finished: nothing was changed" in result.stdout
@@ -117,7 +117,7 @@ def test_a_dry_run_shows_the_plan_and_changes_nothing(home):
         "service install --user",
         "models fetch",
         "doctor",
-        "systemctl --user restart replaymaster",
+        "systemctl --user restart sportstrack",
         "health --wait 90",
     ):
         assert step in plan, (step, plan)
@@ -129,7 +129,7 @@ def test_a_dry_run_shows_the_plan_and_changes_nothing(home):
 def test_a_gpu_install_lets_sportstrack_choose_the_pytorch_build_and_can_add_the_video_models(home):
     result = run_script(
         INSTALL, "--dry-run", "--user", "--prefix", str(home / "venv"), "--gpu", "--video-models", home=home,
-        env={"REPLAYMASTER_ASSUME_SYSTEMD": "1"},
+        env={"SPORTSTRACK_ASSUME_SYSTEMD": "1"},
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
     plan = result.stdout.replace("\\", "")
@@ -145,16 +145,16 @@ def test_a_gpu_install_lets_sportstrack_choose_the_pytorch_build_and_can_add_the
 def test_a_dry_run_of_a_system_install_shows_where_it_would_go(home):
     result = run_script(
         INSTALL, "--dry-run", "--system", "--listen", "0.0.0.0", "--without-models", home=home,
-        env={"REPLAYMASTER_ASSUME_SYSTEMD": "1"},
+        env={"SPORTSTRACK_ASSUME_SYSTEMD": "1"},
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
     # (a machine that already has its own /usr/local/bin/sportstrack gets a warning instead of the link)
     everything = result.stdout + result.stderr
     for expected in (
-        "prefix:   /opt/replaymaster",
+        "prefix:   /opt/sportstrack",
         "/usr/local/bin/sportstrack",
-        "/opt/replaymaster/bin/sportstrack service install --system --listen 0.0.0.0 --no-require-models",
-        "systemctl restart replaymaster",
+        "/opt/sportstrack/bin/sportstrack service install --system --listen 0.0.0.0 --no-require-models",
+        "systemctl restart sportstrack",
     ):
         assert expected in everything, expected
     assert "torch" not in everything  # (no detection stack)
@@ -196,8 +196,8 @@ case "${1:-}" in
   --version) echo "sportstrack 9.9.9" ;;
   service)
     [ -z "${FAKE_SERVICE_FAIL:-}" ] || { echo "no user session" >&2; exit 1; }
-    mkdir -p "$HOME/.config/replaymaster"
-    [ -f "$HOME/.config/replaymaster/replaymaster.env" ] || echo "REPLAYMASTER_PORT=8765" > "$HOME/.config/replaymaster/replaymaster.env"
+    mkdir -p "$HOME/.config/sportstrack"
+    [ -f "$HOME/.config/sportstrack/sportstrack.env" ] || echo "SPORTSTRACK_PORT=8765" > "$HOME/.config/sportstrack/sportstrack.env"
     ;;
   models) [ "${2:-}" != path ] || echo "$HOME/models" ;;
   doctor) echo "doctor says hello"; exit "${FAKE_DOCTOR_RC:-0}" ;;
@@ -229,7 +229,7 @@ def stand_ins(tmp_path):
         "PYTHON": str(bin_dir / "fakepython"),
         "REAL_PYTHON": sys.executable,
         "FAKE_SPORTSTRACK": str(bin_dir / "fake-sportstrack"),
-        "REPLAYMASTER_ASSUME_SYSTEMD": "1",
+        "SPORTSTRACK_ASSUME_SYSTEMD": "1",
         "CALLS": str(calls),
     }
 
@@ -259,7 +259,7 @@ def test_a_user_install_does_everything_in_order(home, tmp_path, stand_ins):
     )  # fmt: skip
     assert result.returncode == 0, result.stdout + result.stderr
     calls = log()
-    envfile = home / ".config/replaymaster/replaymaster.env"
+    envfile = home / ".config/sportstrack/sportstrack.env"
     steps = [
         f"venv {prefix}",
         "pip --disable-pip-version-check install --quiet --upgrade pip",
@@ -271,7 +271,7 @@ def test_a_user_install_does_everything_in_order(home, tmp_path, stand_ins):
         f"sportstrack models fetch --from /mnt/models --env-file {envfile}",
         f"sportstrack models path --env-file {envfile}",
         f"sportstrack doctor --env-file {envfile}",
-        "systemctl --user restart replaymaster",
+        "systemctl --user restart sportstrack",
         f"sportstrack health --wait 90 --env-file {envfile}",
         f"sportstrack health --ready --env-file {envfile}",
     ]
@@ -286,7 +286,7 @@ def test_a_user_install_does_everything_in_order(home, tmp_path, stand_ins):
     link = home / ".local/bin/sportstrack"
     assert link.is_symlink() and link.resolve() == (prefix / "bin/sportstrack").resolve()
     out = result.stdout
-    assert "sportstrack 9.9.9" in out and "service:   replaymaster (user), running" in out
+    assert "sportstrack 9.9.9" in out and "service:   sportstrack (user), running" in out
     assert f"sportstrack token --url --env-file {envfile}" in out  # how to get the link
     assert "--uninstall" in out
     # no OpenCV repair was needed, and nothing was stopped
@@ -316,15 +316,13 @@ def test_running_it_again_updates_and_keeps_the_environment(home, tmp_path, stan
     env, log = stand_ins
     args = ("--user", "--prefix", str(tmp_path / "venv"))
     assert run_script(INSTALL, *args, home=home, env=env).returncode == 0
-    (home / ".config/replaymaster/replaymaster.env").write_text("REPLAYMASTER_PORT=1234\n")
+    (home / ".config/sportstrack/sportstrack.env").write_text("SPORTSTRACK_PORT=1234\n")
     again = run_script(INSTALL, *args, "--listen", "0.0.0.0", home=home, env=env)
     assert again.returncode == 0
     assert "using the environment that is already there" in again.stdout
     assert [c for c in log() if c.startswith("venv ")] == [f"venv {tmp_path / 'venv'}"]  # once
     assert "kept as it is" in again.stderr  # the settings were not touched, and it says so
-    assert (
-        home / ".config/replaymaster/replaymaster.env"
-    ).read_text() == "REPLAYMASTER_PORT=1234\n"
+    assert (home / ".config/sportstrack/sportstrack.env").read_text() == "SPORTSTRACK_PORT=1234\n"
 
 
 @needs_bash
@@ -370,7 +368,7 @@ def test_a_service_that_does_not_come_up_is_reported(home, tmp_path, stand_ins):
     )  # fmt: skip
     assert (
         "the service did not come up" in result.stderr
-        and "journalctl --user -u replaymaster" in result.stderr
+        and "journalctl --user -u sportstrack" in result.stderr
     )
     assert "not running" in result.stdout
 
@@ -429,10 +427,10 @@ def test_uninstall_removes_what_the_installer_made_and_never_the_sessions(
         == 0
     )
     for folder, name in (
-        (".config/replaymaster", "token"),
-        (".cache/replaymaster", "analysis"),
-        (".local/share/replaymaster/models", "yolov8s.pt"),
-        (".local/share/replaymaster/sessions", "20261129_120000.txt"),
+        (".config/sportstrack", "token"),
+        (".cache/sportstrack", "analysis"),
+        (".local/share/sportstrack/models", "yolov8s.pt"),
+        (".local/share/sportstrack/sessions", "20261129_120000.txt"),
     ):
         (home / folder).mkdir(parents=True, exist_ok=True)
         (home / folder / name).write_text("x")
@@ -446,10 +444,10 @@ def test_uninstall_removes_what_the_installer_made_and_never_the_sessions(
     assert other.is_symlink()  # (not ours)
     assert any(c.startswith("sportstrack service uninstall --user --purge") for c in log())
     assert (
-        not (home / ".config/replaymaster").exists() and not (home / ".cache/replaymaster").exists()
+        not (home / ".config/sportstrack").exists() and not (home / ".cache/sportstrack").exists()
     )
-    assert not (home / ".local/share/replaymaster/models").exists()
-    assert (home / ".local/share/replaymaster/sessions/20261129_120000.txt").exists()  # never
+    assert not (home / ".local/share/sportstrack/models").exists()
+    assert (home / ".local/share/sportstrack/sessions/20261129_120000.txt").exists()  # never
     assert "Your sessions were not touched" in result.stdout
 
 
@@ -458,7 +456,7 @@ def test_the_uninstall_wrapper_is_the_same_as_the_option(home, tmp_path):
     result = run_script(
         UNINSTALL, "--user", "--prefix", str(tmp_path / "nothing"), "--dry-run", home=home
     )
-    assert result.returncode == 0 and "Removing ReplayMaster (user)" in result.stdout
+    assert result.returncode == 0 and "Removing Sportstrack (user)" in result.stdout
 
 
 # ------------------------------------------------------------------------------- the container files
@@ -481,7 +479,7 @@ def test_the_dockerfile_runs_unprivileged_and_is_checked_by_docker():
     kinds = [k for k, _ in steps]
     assert kinds[:2] == ["ARG", "FROM"] and steps[1][1].startswith("python:")
     users = [v for k, v in steps if k == "USER"]
-    assert users and users[-1] == "replaymaster"  # never root at run time
+    assert users and users[-1] == "sportstrack"  # never root at run time
     assert ("EXPOSE", "8765") in steps
     assert ("ENTRYPOINT", '["sportstrack"]') in steps and ("CMD", '["serve"]') in steps
     assert ("VOLUME", '["/data"]') in steps
@@ -499,14 +497,14 @@ def test_the_dockerfile_environment_is_made_of_real_settings():
         if kind == "ENV":
             for pair in re.findall(r"(\w+)=(\S+)", value):
                 env[pair[0]] = pair[1]
-    assert env["REPLAYMASTER_HOST"] == "0.0.0.0"  # (so it always has a token)
+    assert env["SPORTSTRACK_HOST"] == "0.0.0.0"  # (so it always has a token)
     settings = BackendSettings.from_env({k: ("1" if "${" in v else v) for k, v in env.items()})
     assert settings.host == "0.0.0.0" and settings.port == 8765
     assert str(settings.sessions_dir).startswith("/data/")
-    assert env["REPLAYMASTER_CONFIG_DIR"].startswith(
+    assert env["SPORTSTRACK_CONFIG_DIR"].startswith(
         "/data/"
     )  # (the token and the settings are kept)
-    assert not set(env) - {k for k in env if k.startswith(("REPLAYMASTER_", "PYTHON", "PIP_"))}
+    assert not set(env) - {k for k in env if k.startswith(("SPORTSTRACK_", "PYTHON", "PIP_"))}
 
 
 def test_dockerignore_keeps_the_build_small_and_secrets_out():
@@ -518,20 +516,20 @@ def test_dockerignore_keeps_the_build_small_and_secrets_out():
 
 def test_the_compose_file():
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-    service = compose["services"]["replaymaster"]
+    service = compose["services"]["sportstrack"]
     assert service["init"] is True and service["restart"] == "unless-stopped"
     assert int(str(service["stop_grace_period"]).rstrip("s")) >= 45  # (a session is finished first)
     port = service["ports"][0]
-    assert port.startswith("${REPLAYMASTER_BIND:-127.0.0.1}:")  # this machine only unless asked
+    assert port.startswith("${SPORTSTRACK_BIND:-127.0.0.1}:")  # this machine only unless asked
     assert port.endswith(":8765")
     assert any(volume.endswith(":/data") for volume in service["volumes"])
     assert set(compose["volumes"]) == {v.split(":")[0] for v in service["volumes"]}
     assert any("VIDEO_GID" in group for group in service["group_add"])
     known = {
-        "REPLAYMASTER_TOKEN",
-        "REPLAYMASTER_AUTOSTART",
-        "REPLAYMASTER_LOG_LEVEL",
-        "REPLAYMASTER_ALLOW_HOSTS",
+        "SPORTSTRACK_TOKEN",
+        "SPORTSTRACK_AUTOSTART",
+        "SPORTSTRACK_LOG_LEVEL",
+        "SPORTSTRACK_ALLOW_HOSTS",
     }
     assert set(service["environment"]) == known
     assert service["build"]["args"]["TORCH_INDEX"].startswith("${TORCH_INDEX-")
@@ -633,14 +631,16 @@ def test_the_versions_agree():
 def test_every_setting_the_code_reads_is_documented_and_nothing_else_is():
     backend = ROOT / "src/sportstrack/backend"
     names = set(
-        re.findall(r'\b(?:env|get|boolean)\("([A-Z_]+)"', (backend / "paths.py").read_text())
+        re.findall(
+            r'\b(?:env|get|boolean|_folder)\("([A-Z_]+)"', (backend / "paths.py").read_text()
+        )
     )
     for name in ("weights", "doctor", "serve", "cli", "service"):
         names |= set(re.findall(r'\benv\("([A-Z_]+)"', (backend / f"{name}.py").read_text()))
     assert {"HOST", "PORT", "TOKEN", "MODELS_URL", "AUTOSTART", "REQUIRE_MODELS"} <= names
     docs = (ROOT / "docs/backend.md").read_text()
-    documented = set(re.findall(r"`REPLAYMASTER_([A-Z_]+)`", docs))
-    assert not {f"REPLAYMASTER_{n}" for n in names - documented}, (
+    documented = set(re.findall(r"`SPORTSTRACK_([A-Z_]+)`", docs))
+    assert not {f"SPORTSTRACK_{n}" for n in names - documented}, (
         "settings missing from docs/backend.md"
     )
     assert not documented - names, (
@@ -695,3 +695,85 @@ def test_the_ci_workflow_runs_the_checks_that_matter():
     ):
         assert expected in commands, expected
     assert stat.S_ISREG(INSTALL.stat().st_mode)
+
+
+# ------------------------------------------------------------------------------- an installation of the old name
+
+
+def legacy_environment(home):
+    """The Python environment a user installation of the old name (ReplayMaster) left, next to its files."""
+    old = home / ".local/share/replaymaster"
+    (old / "venv/bin").mkdir(parents=True)
+    (old / "venv/pyvenv.cfg").write_text("home = /usr\n")
+    (old / "venv/bin/sportstrack").write_text("#!/bin/sh\n")
+    (old / "models").mkdir()
+    (old / "sessions").mkdir()
+    return old
+
+
+@needs_bash
+@pytest.mark.skipif(sys.platform != "linux", reason="the CPU build of PyTorch is chosen on Linux")
+def test_the_installer_removes_the_python_environment_of_the_old_name(home, tmp_path, stand_ins):
+    env, _ = stand_ins
+    old = legacy_environment(home)
+    result = run_script(
+        INSTALL,
+        "--user",
+        "--prefix",
+        str(tmp_path / "venv"),
+        "--cpu",
+        "--no-weights",
+        home=home,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"removed its Python environment: {old / 'venv'}" in result.stdout
+    # only the environment: the files stay (the service moves them; without it they are still read)
+    assert sorted(p.name for p in old.iterdir()) == ["models", "sessions"]
+
+
+@needs_bash
+@pytest.mark.skipif(sys.platform != "linux", reason="the CPU build of PyTorch is chosen on Linux")
+def test_an_old_python_environment_whose_service_still_runs_is_kept(home, tmp_path, stand_ins):
+    env, _ = stand_ins
+    old = legacy_environment(home)
+    unit = home / ".config/systemd/user/replaymaster.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\n")
+    result = run_script(
+        INSTALL, "--user", "--prefix", str(tmp_path / "venv"), "--cpu", "--no-weights", "--no-service",
+        home=home, env=env,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (old / "venv/pyvenv.cfg").exists()
+    assert (
+        "its service still runs from" in result.stdout
+        and "sportstrack service install --user" in result.stdout
+    )
+
+
+@needs_bash
+def test_uninstall_removes_an_installation_of_the_old_name(home, stand_ins):
+    env, log = stand_ins
+    old = legacy_environment(home)
+    unit = home / ".config/systemd/user/replaymaster.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\n")
+    (home / ".config/replaymaster").mkdir()
+    (home / ".config/replaymaster/replaymaster.env").write_text("REPLAYMASTER_PORT=9000\n")
+    (home / ".cache/replaymaster").mkdir(parents=True)
+    link = home / ".local/bin/sportstrack"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(old / "venv/bin/sportstrack")
+    result = run_script(INSTALL, "--uninstall", "--user", "--purge", home=home, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "systemctl --user disable --now replaymaster" in log() and not unit.exists()
+    assert not (old / "venv").exists() and not link.is_symlink()
+    assert (
+        not (home / ".config/replaymaster").exists() and not (home / ".cache/replaymaster").exists()
+    )
+    assert not (old / "models").exists()
+    # sessions are never deleted, whatever their name
+    assert (
+        old / "sessions"
+    ).is_dir() and f"those from before the rename: {old / 'sessions'}" in result.stdout
