@@ -17,6 +17,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..system import cpu_flags
+
 logger = logging.getLogger(__name__)
 
 PRECISIONS = ("auto", "fp32", "bf16")
@@ -27,18 +29,11 @@ _CHOICES: dict[tuple, str] = {}
 
 def cpu_bf16() -> str | None:
     """``"amx"`` (Intel AMX: bfloat16 matrix units, far faster than float32), ``"avx512"`` (AVX512-BF16: faster
-    in most cases, worth measuring) or ``None``.  Linux only."""
-    try:
-        with open("/proc/cpuinfo", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("flags"):
-                    flags = set(line.partition(":")[2].split())
-                    if "amx_bf16" in flags:
-                        return "amx"
-                    return "avx512" if "avx512_bf16" in flags else None
-    except OSError:
-        pass
-    return None
+    in most cases, worth measuring) or ``None``.  Read from Linux's CPU flags (elsewhere ``None``: float32)."""
+    flags = cpu_flags()
+    if "amx_bf16" in flags:
+        return "amx"
+    return "avx512" if "avx512_bf16" in flags else None
 
 
 def cpu_has_bf16() -> bool:

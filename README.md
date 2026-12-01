@@ -6,7 +6,12 @@ The Python package and the command are called **`sportstrack`**. [What it does, 
 
 ## Install
 
-**You need:** Linux (the main platform; [macOS and Windows](#other-systems) below), **Python 3.10 or newer** (the tests run on
+**On Windows** (64-bit Windows 10 1809 or 11): download `Sportstrack-<version>-x64.msi` from the
+[releases](https://github.com/NikzuPuhelin/Sportstrack/releases) and open it - it contains everything (the program, its
+own Python, the packages, the model files) and puts *Sportstrack* in the Start menu: **[docs/windows.md](docs/windows.md)**.
+The steps below are for Linux.
+
+**You need:** Linux (the main platform; [macOS](#other-systems) below), **Python 3.10 or newer** (the tests run on
 3.10 - 3.13), `git`, and an internet connection for the install. **Optional:** an NVIDIA GPU (much faster tracking; needed
 to generate AI video on this machine), USB or network cameras, `ffmpeg`.
 
@@ -135,7 +140,9 @@ the interface (Sources). `ffmpeg` is optional: without it the annotated clips of
 
 * **macOS** - the installer sets up the command and the model files and stops there (no systemd): start the interface with
   `sportstrack gui`. Capture from USB cameras (V4L2) is Linux-only. Not tested here.
-* **Windows** - use WSL2 (Ubuntu) and follow the Linux steps, or Docker Desktop. Native Windows is not tested.
+* **Windows** - native: the installer ([docs/windows.md](docs/windows.md)); cameras through DirectShow, the background
+  service as a Windows service. With pip (`py -m pip install .[models]`) it runs as well, for development and GPU
+  acceleration. Built and tested with stand-ins on Linux; CI builds, installs and uses it on Windows.
 
 ### Update and uninstall
 
@@ -756,7 +763,8 @@ src/sportstrack/
   viz/          overlay2d (reprojection overlays, ID tags), palette (team colours), viewer3d (Rerun)
   evaluation/   mot (CLEAR-MOT, IDF1), jitter, diagnostics (no ground truth), loaders (MOTChallenge, GT json, logs), benchmark, cli
   bench/        timing (per-stage ms, FPS), metrics (MPJPE, ID switches)
-  live/         devices (V4L2 discovery), sources (cameras + streams + files: what is connected), capture (threads,
+  system.py     what the machine is, per operating system: memory, CPU, rights, stop signals, ports, folders, the bundle
+  live/         devices (V4L2 / DirectShow discovery), sources (cameras + streams + files: what is connected), capture (threads,
                 ring buffers, reconnect, sources joining and leaving), source (multi-camera sync / independent 2D scheduling),
                 session (3D / 2D live pipelines, add / remove / follow sources), display (window, MJPEG),
                 output (the connected-only picture), record (overlay + raw), rig, virtual (demo)
@@ -766,15 +774,16 @@ src/sportstrack/
                 saved sources),
                 launch (CLI + launcher), static/ (the Nordic front end: no framework, bundled Inter font)
   backend/      paths (standard folders, SPORTSTRACK_* settings), weights (verified model downloads), doctor (readiness
-                checks), serve (headless server, access token, autostart), service (systemd), cli (serve, doctor, health,
-                models, service, token)
+                checks), serve (headless server, access token, autostart), service (systemd), winservice (the Windows
+                service), cli (serve, doctor, health, models, service, token)
   gpu/          NVIDIA GPUs: inventory (nvidia-smi / PyTorch), architecture table, which PyTorch build runs on them, probe, cli
   aivideo/engines/  families + planner (fit a model to a GPU's memory), the local engine (diffusers adapters), ComfyUI bridge, cli
   aivideo/      scene (load, clean, score 2D / 3D tracking), views (source, follow crop, virtual 3D cameras), render (pose, depth,
                 boxes, proxy, trail, top-down control videos), profiles (clip geometry per model family), captions, appearance
                 (jersey colours), pack (clips, manifest, datasets), runner (a generator per clip, stitching), verify (did the
                 video follow the data?), preview, cli
-packaging/      install.sh (installer + uninstaller), uninstall.sh;  Dockerfile, docker-compose.yml, Makefile (top level)
+packaging/      install.sh (installer + uninstaller), uninstall.sh;  windows/ (the MSI: build_msi.py, wixgen.py, Sportstrack.wxs,
+                smoke-test.ps1);  Dockerfile, docker-compose.yml, Makefile (top level)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
 ```
@@ -829,6 +838,9 @@ supported - see above; the browser stream is a local viewer with no authenticati
   stand-ins (a fake model, a fake ComfyUI server, `diffusers`' source for the call signatures) and has **not been run on a GPU**
   (`docs/gpu.md`). So for **LTX-2.5**: its adapter and the movement analysis are tested (a stand-in pipeline, synthetic tracks,
   the `diffusers` 0.43 source); its weights were not downloaded and it has not been run.
+* **Windows** (`docs/windows.md`): the Windows code paths (folders, DirectShow camera list, the service, the browser
+  window) are tested with stand-ins on Linux, and the installer's payload was assembled from the Windows wheels there; the
+  MSI itself is built, installed, used and removed by CI on a Windows machine - **not here**.
 * **Throughput** in the demo excludes neural-net inference. Real FPS will be dominated by two YOLO
   passes per camera per frame.
 

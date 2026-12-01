@@ -523,6 +523,51 @@ def uninstall(spec: ServiceSpec, *, purge: bool = False, run: Runner = subproces
     return done or ["no service was installed"]
 
 
+# ----------------------------------------------------------------------------- Windows
+
+# On Windows the service is a feature of the installer (packaging/windows): the Windows Service Wrapper runs
+# `python -m sportstrack serve` as LocalService, with its files in %ProgramData%\Sportstrack.
+WINDOWS_SERVICE = "Sportstrack"
+WINDOWS_START_TYPES = {
+    "Automatic": "yes (at boot)",
+    "Manual": "no (started by hand)",
+    "Disabled": "disabled",
+}
+
+
+def windows_settings_file(environ: dict[str, str] | None = None) -> Path:
+    """The Windows service's settings file (kept when the program is updated)."""
+    env = os.environ if environ is None else environ
+    return Path(env.get("ProgramData") or r"C:\ProgramData") / WINDOWS_SERVICE / "sportstrack.env"
+
+
+def windows_status(*, run: Runner = subprocess.run) -> dict[str, str | bool]:
+    """Whether the Windows service is installed, starts at boot and runs - as Windows' service manager says
+    (``Get-Service``: its answers are not translated, unlike ``sc.exe``'s)."""
+    out: dict[str, str | bool] = {"installed": False, "service": WINDOWS_SERVICE}
+    script = (
+        f"$s = Get-Service -Name '{WINDOWS_SERVICE}' -ErrorAction SilentlyContinue; "
+        "if ($s) { '{0} {1}' -f $s.Status, $s.StartType }"
+    )
+    try:
+        reply = run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            check=False, capture_output=True, text=True,
+        )  # fmt: skip
+    except FileNotFoundError:
+        return {**out, "active": "unavailable"}
+    words = (reply.stdout or "").split()
+    if len(words) < 2:
+        return out
+    return {
+        **out,
+        "installed": True,
+        "active": words[0].lower(),  # running, stopped, startpending ...
+        "enabled": WINDOWS_START_TYPES.get(words[1], words[1].lower()),
+        "settings": str(windows_settings_file()),
+    }
+
+
 def status(spec: ServiceSpec, *, run: Runner = subprocess.run) -> dict[str, str | bool]:
     """Whether the service is installed, enabled and active."""
     out: dict[str, str | bool] = {"installed": spec.unit_path.exists(), "unit": str(spec.unit_path)}

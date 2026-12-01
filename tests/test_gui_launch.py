@@ -1,4 +1,5 @@
 import configparser
+import contextlib
 import socket
 import threading
 import time
@@ -225,3 +226,101 @@ def test_the_menu_entry_of_the_old_name_is_replaced_not_doubled(tmp_path):
     assert sorted(p.name for p in icons.iterdir()) == ["sportstrack.svg"]
     text = entry.read_text()
     assert "Name=Sportstrack" in text and "Icon=sportstrack" in text
+
+
+# ------------------------------------------------------------------------------- Windows: browsers, one instance, shortcut
+
+
+@contextlib.contextmanager
+def mock_browser(opened):
+    """No browser is started: the address that would have been opened is noted."""
+    real = launch.open_in_browser
+    launch.open_in_browser = lambda url, app_mode=False: opened.append(url) or "browser"
+    try:
+        yield
+    finally:
+        launch.open_in_browser = real
+
+
+def test_on_windows_edge_and_chrome_are_found_where_windows_puts_them(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        launch, "_app_path", lambda exe: None
+    )  # (nothing registered under App Paths)
+    edge = tmp_path / "x86" / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+    chrome = tmp_path / "local" / "Google" / "Chrome" / "Application" / "chrome.exe"
+    for exe in (edge, chrome):
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+    env = {
+        "ProgramFiles": str(tmp_path / "pf"),
+        "ProgramFiles(x86)": str(tmp_path / "x86"),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+    }
+    assert launch._windows_browsers(env) == [
+        str(edge),
+        str(chrome),
+    ]  # Edge first: every Windows has it
+    registered = tmp_path / "elsewhere" / "msedge.exe"
+    registered.parent.mkdir()
+    registered.write_text("")
+    monkeypatch.setattr(
+        launch, "_app_path", lambda exe: str(registered) if exe == "msedge.exe" else None
+    )
+    assert launch._windows_browsers(env)[0] == str(registered)  # what App Paths says wins
+
+
+def test_the_app_window_opens_detached_with_each_systems_flags(monkeypatch):
+    calls = []
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda args, **kw: calls.append((args, kw)))
+    monkeypatch.setattr(launch, "app_window_browsers", lambda: ["/usr/bin/chromium"])
+    monkeypatch.setattr(launch.system, "IS_WINDOWS", True)
+    monkeypatch.setattr(launch.system, "IS_LINUX", False)
+    assert launch.open_in_browser("http://localhost:8765/", app_mode=True) == "app window"
+    args, kw = calls[-1]
+    assert "--app=http://localhost:8765/" in args and not any(a.startswith("--class") for a in args)
+    assert kw["creationflags"] == getattr(launch.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+
+
+def test_a_second_start_opens_the_sportstrack_that_already_runs(tmp_path):
+    first = launch.GuiServer("127.0.0.1", 0, prefs=launch.PrefsStore(tmp_path / "gui.json"))
+    first.start()
+    try:
+        port = first.port
+        assert launch.running_backend("127.0.0.1", port) == f"http://localhost:{port}/"
+        opened, said = [], []
+        with mock_browser(opened):
+            code = run_gui("127.0.0.1", port, announce=said.append, open_browser=True)
+        assert code == 0 and opened == [f"http://localhost:{port}/"]
+        assert any("already running" in line for line in said)
+    finally:
+        first.stop()
+    # a port held by something else is still an error
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        said = []
+        assert (
+            run_gui("127.0.0.1", other.getsockname()[1], announce=said.append, open_browser=True)
+            == 2
+        )
+        assert launch.running_backend("127.0.0.1", other.getsockname()[1], timeout=0.5) is None
+    assert (
+        launch.running_backend("192.0.2.1", 8765) is None
+    )  # (only this machine's own port is asked)
+
+
+def test_a_windows_start_menu_shortcut_is_made_by_windows_itself(tmp_path):
+    seen = {}
+
+    def run(cmd, env=None, **kw):
+        seen.update(cmd=cmd, env=env)
+
+    link = launch.install_windows_shortcut(tmp_path / "Programs", run=run)
+    assert link == tmp_path / "Programs" / "Sportstrack.lnk"
+    assert seen["cmd"][0] == "powershell" and "WScript.Shell" in seen["cmd"][-1]
+    env = seen["env"]
+    assert (
+        env["ST_LINK"] == str(link)
+        and env["ST_ARGS"] == "-m sportstrack gui --app --quit-when-closed"
+    )
+    assert env["ST_ICON"].endswith("sportstrack.ico") and launch.ICON.is_file()

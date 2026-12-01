@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.13.0
+
+Sportstrack runs natively on **Windows**, and comes as a Windows installer that contains everything. Guide:
+`docs/windows.md`.
+
+- **The installer** (`Sportstrack-<version>-x64.msi`, WiX Toolset 5): a per-machine MSI with the program, its own Python
+  (the official embeddable build), every package from wheels (PyTorch for the CPU, OpenCV, Ultralytics ...), byte-compiled,
+  the Microsoft Visual C++ runtime next to `python.exe`, the model files and `THIRD-PARTY-NOTICES.txt`. Start menu entries
+  (the interface in a window of its own, the readiness check, the licences), `sportstrack` on the PATH, and an optional
+  *Background service*. Upgrades replace older versions and keep settings; silent installs and `ADDLOCAL=Service` work
+  as with any MSI. `packaging/windows/build_msi.py` builds it (Python's Authenticode signature checked, optional signing
+  of the `.msi`), `wixgen.py` writes one component per file with identifiers made from the paths, and CI builds it,
+  installs it, uses it (the packages, a model on the CPU, `doctor`, a tracking run), adds the service, removes it and keeps
+  the `.msi`; a version tag attaches it to the release.
+- **The Windows service** (`backend/winservice.py`): the backend as the service *Sportstrack* (LocalService, files in
+  `%ProgramData%\Sportstrack`, settings in `sportstrack.env` there), a copy of the bundled `python.exe` that speaks
+  Windows' service protocol itself through `ctypes` - no wrapper, no .NET; a stop finishes a running session properly.
+  `sportstrack service status` asks Windows; `install` points at the installer's feature.
+- **Windows support in the program**: settings in `%APPDATA%\Sportstrack`, data in `%LOCALAPPDATA%\Sportstrack`;
+  cameras listed through DirectShow without opening them (`video0`, `video1` ...) and opened with OpenCV's DirectShow
+  backend (AVFoundation on macOS); the interface's window in Edge / Chrome found where Windows registers them; Ctrl+Break
+  stops like Ctrl+C; a port the GUI server takes cannot be shared (`SO_EXCLUSIVEADDRUSE`); a start without a console logs
+  to a file and says what failed in a message box; a second start opens the Sportstrack that already runs (any system);
+  `--install-launcher` makes a Start menu shortcut; memory, CPU and administrator rights asked through Windows' APIs
+  (`sportstrack.system`, which replaces three copies of `/proc` reading). The installation's own model files are looked
+  for after the models folder, and its sessions go to the Videos folder. `doctor` checks the platform, the cameras and
+  OpenCV's DirectShow on Windows.
+- `SourceSpec.v4l2` is now `SourceSpec.device` (the old name still reads). CI runs the Windows parts' tests on Windows and
+  lints `packaging/`.
+- **Verified** on Linux: the Windows code paths with stand-ins, the WiX source of a real payload (11 743 files) and every
+  build step on stand-ins, and the payload assembled from the Windows wheels (`--cross`). **Not verified here: anything on
+  Windows** - the MSI was not built or installed and the DirectShow and service code did not run; CI does that on Windows.
+
 ## 0.12.0
 
 An AI video generator inside the software: **LTX-2.5** (Lightricks), steered by the YOLO tracking - the players' pose skeletons

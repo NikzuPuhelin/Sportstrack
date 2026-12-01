@@ -25,7 +25,7 @@ import ssl
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -109,15 +109,28 @@ def sha256_file(path: str | Path) -> str:
     return h.hexdigest()
 
 
-def find(weights: str | Path, directory: str | Path | None = None) -> Path | None:
-    """The file ``weights`` names: an existing path, or a bare name found in the models folder."""
-    path = Path(str(weights)).expanduser()
+def find(
+    weights: str | Path, directory: str | Path | Sequence[str | Path] | None = None
+) -> Path | None:
+    """The file ``weights`` names: an existing path, or a bare name found in ``directory`` (a folder or a list of
+    them; by default the models folder and then the model files the installation came with)."""
+    name = str(weights)
+    path = Path(name).expanduser()
     if path.is_file():
         return path
-    if os.sep in str(weights) or str(weights).startswith("."):
+    if any(sep and sep in name for sep in (os.sep, os.altsep)) or name.startswith("."):
         return None
-    candidate = Path(directory or paths.models_dir()) / str(weights)
-    return candidate if candidate.is_file() else None
+    if directory is None:
+        folders = paths.models_search_path()
+    elif isinstance(directory, (str, Path)):
+        folders = [Path(directory)]
+    else:
+        folders = [Path(d) for d in directory]
+    for folder in folders:
+        candidate = folder / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def resolve_weights(weights: str | Path, *, fetch_missing: bool = True) -> str:

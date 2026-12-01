@@ -99,11 +99,31 @@ def test_an_old_python_fails(tmp_path):
     assert c.status == FAIL and "3.8.10" in c.summary and "3.10" in c.fix
 
 
-def test_another_platform_has_no_cameras_but_works(tmp_path):
+def test_another_platform_has_no_camera_list_but_works(tmp_path):
     ctx = good(tmp_path, system=lambda: "Darwin")
     s = {c.id: c for c in run(ctx, ["platform", "cameras"]).checks}
-    assert s["platform"].status == WARN and "V4L2" in s["platform"].detail
+    assert s["platform"].status == WARN and "by its number" in s["platform"].detail
     assert s["cameras"].status == SKIP
+
+
+def test_windows_is_a_platform_and_lists_its_cameras(tmp_path):
+    from sportstrack.live.devices import CaptureDevice
+
+    cams = [CaptureDevice("video0", "Integrated Webcam", "DirectShow", r"\\?\usb#vid_0c45", True)]
+    ctx = good(tmp_path, system=lambda: "Windows", cameras=lambda: cams)
+    s = {c.id: c for c in run(ctx, ["platform", "cameras"]).checks}
+    assert s["platform"].status == OK and s["platform"].summary.startswith("Windows")
+    assert s["cameras"].status == OK and "video0 (Integrated Webcam)" in s["cameras"].summary
+    # OpenCV must be able to read cameras there: DirectShow
+    build = "  FFMPEG:                      YES\n  DirectShow:                  NO\n"
+    opencv = SimpleNamespace(__version__="5.1", getBuildInformation=lambda: build)
+    ctx = good(tmp_path, system=lambda: "Windows", import_module=lambda name: opencv)
+    check = by_id(run(ctx, ["opencv"]))["opencv"]
+    assert (
+        check.status == WARN
+        and "no DirectShow" in check.summary
+        and check.data["directshow"] is False
+    )
 
 
 def test_a_missing_core_package_fails_with_a_fix(tmp_path):

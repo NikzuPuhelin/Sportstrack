@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Sportstrack installer (WiX Toolset v5).
+
+  For every user of the machine, in Program Files: the program with its own Python, every package it needs (CPU
+  PyTorch included) and the model files (Payload.wxs, made by build_msi.py from the payload); Start menu shortcuts;
+  the `sportstrack` command on the PATH; and, when chosen, the background service.  Built by
+  packaging/windows/build_msi.py - see docs/windows.md.
+
+  The UpgradeCode is the product's identity across versions: it never changes, so that a newer installer replaces
+  an older one.  The folders come as preprocessor variables (-d): PayloadDir, ServiceDir, AssetsDir, StaticDir.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Sportstrack"
+           Manufacturer="Sportstrack"
+           Version="$(var.Version)"
+           UpgradeCode="CF7BF648-22A0-44A1-823A-1D3A999DA95F"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500"
+           Language="1033">
+    <SummaryInformation Description="Sportstrack $(var.DisplayVersion): multi-camera sports tracking" />
+
+    <!-- an older version is removed first; the same version may be installed over itself (builds of one version) -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- (Windows Installer reports Windows 10 and 11 as 6.3, build 9600: a newer build cannot be asked for here) -->
+    <Launch Condition="Installed OR VersionNT64 &gt;= 603"
+            Message="Sportstrack needs 64-bit Windows 10 or newer." />
+
+    <Icon Id="SportstrackIcon" SourceFile="$(var.StaticDir)\sportstrack.ico" />
+    <Property Id="ARPPRODUCTICON" Value="SportstrackIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/NikzuPuhelin/Sportstrack" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/NikzuPuhelin/Sportstrack/blob/main/docs/windows.md" />
+    <Property Id="ARPCOMMENTS" Value="Multi-camera sports tracking: live view, replay, cameras, AI video packs." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Sportstrack">
+        <Directory Id="PYTHONFOLDER" Name="python" />
+        <Directory Id="BINFOLDER" Name="bin" />
+        <Directory Id="MODELSFOLDER" Name="models" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MENUFOLDER" Name="Sportstrack" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATAFOLDER" Name="Sportstrack" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Sportstrack" Level="1" AllowAbsent="no" Display="expand"
+             ConfigurableDirectory="INSTALLFOLDER"
+             Description="The program, its own Python and every package it needs (PyTorch for the CPU included), the model files, and Start menu shortcuts.">
+      <ComponentGroupRef Id="PayloadFiles" />
+      <ComponentRef Id="StartMenu" />
+
+      <Feature Id="Path" Title="The sportstrack command" Level="1"
+               Description="Puts the sportstrack command on the PATH of every user, for Command Prompt and PowerShell.">
+        <ComponentRef Id="PathEntry" />
+      </Feature>
+
+      <!-- not installed unless chosen (Level above the default INSTALLLEVEL 1): msiexec ... ADDLOCAL=Service -->
+      <Feature Id="Service" Title="Background service" Level="1000"
+               Description="Runs the backend as a Windows service from startup (account LocalService), with its files in C:\ProgramData\Sportstrack: for network cameras, recording without a window open, and access from other computers.">
+        <ComponentRef Id="ServiceExe" />
+        <ComponentRef Id="ServiceData" />
+      </Feature>
+    </Feature>
+
+    <!-- Start menu: the interface in a window of its own (no console), the readiness check, the licences -->
+    <Component Id="StartMenu" Directory="MENUFOLDER" Guid="5DDD63A0-44DB-47A4-8975-D0EC89CBEF56">
+      <Shortcut Id="GuiShortcut" Name="Sportstrack"
+                Description="Multi-camera sports tracking: live view, replay, cameras and settings"
+                Target="[PYTHONFOLDER]pythonw.exe" Arguments="-I -X utf8 -m sportstrack gui --app --quit-when-closed"
+                WorkingDirectory="INSTALLFOLDER" Icon="SportstrackIcon" />
+      <Shortcut Id="DoctorShortcut" Name="Sportstrack readiness check"
+                Description="Checks the cameras, the models, the GPU and the settings"
+                Target="[System64Folder]cmd.exe" Arguments="/k &quot;&quot;[BINFOLDER]sportstrack.cmd&quot; doctor&quot;"
+                WorkingDirectory="INSTALLFOLDER" Icon="SportstrackIcon" />
+      <Shortcut Id="NoticesShortcut" Name="Sportstrack third-party licences"
+                Target="[INSTALLFOLDER]THIRD-PARTY-NOTICES.txt" WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\Sportstrack" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="PathEntry" Directory="BINFOLDER" Guid="3998ABE9-1D0E-4384-A25C-EEC868045FAB">
+      <Environment Id="PathVariable" Name="PATH" Value="[BINFOLDER]" Part="last" Action="set" System="yes"
+                   Permanent="no" />
+      <RegistryValue Root="HKLM" Key="Software\Sportstrack" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- The service: a copy of the bundled python.exe, speaking the service protocol itself (backend\winservice.py) -->
+    <Component Id="ServiceExe" Directory="PYTHONFOLDER" Guid="C8ADB254-ED5E-4BC8-8A41-6AFE2A8BFA1F">
+      <File Id="ServiceExeFile" Name="sportstrack-service.exe" Source="$(var.ServiceDir)\sportstrack-service.exe"
+            KeyPath="yes" />
+      <ServiceInstall Id="SportstrackService" Name="Sportstrack" DisplayName="Sportstrack backend"
+                      Description="Multi-camera sports tracking: the web interface, the API and the sessions. Settings: C:\ProgramData\Sportstrack\sportstrack.env"
+                      Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT AUTHORITY\LocalService"
+                      Arguments="-I -X utf8 -m sportstrack service run" Vital="yes">
+        <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                            ThirdFailureActionType="none" RestartServiceDelayInSeconds="10" ResetPeriodInDays="1" />
+      </ServiceInstall>
+      <ServiceControl Id="SportstrackServiceControl" Name="Sportstrack" Start="install" Stop="both" Remove="uninstall"
+                      Wait="yes" />
+    </Component>
+
+    <!-- Its folder: SYSTEM and administrators may do anything, the service account may change files, nobody else
+         may read them (the access token is kept there).  Kept when the program is removed: sessions, settings. -->
+    <Component Id="ServiceData" Directory="DATAFOLDER" Guid="06935F57-3956-4BEF-B364-0EBC1736017D" Permanent="yes">
+      <CreateFolder>
+        <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)" />
+      </CreateFolder>
+      <RegistryValue Root="HKLM" Key="Software\Sportstrack" Name="ServiceData" Type="integer" Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.AssetsDir)\license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.AssetsDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.AssetsDir)\dialog.bmp" />
+  </Package>
+</Wix>

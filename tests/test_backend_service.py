@@ -635,3 +635,69 @@ def test_uninstall_also_removes_a_service_of_the_old_name_that_was_never_replace
     assert (
         home / ".local/share/replaymaster/models/yolov8s.pt"
     ).exists()  # data is never deleted by it
+
+
+# ------------------------------------------------------------------------------- Windows
+
+
+def test_the_windows_service_status_comes_from_the_service_manager():
+    def answer(stdout):
+        return lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    status = service.windows_status(run=answer("Running Automatic\r\n"))
+    assert status["installed"] is True and status["active"] == "running"
+    assert status["enabled"] == "yes (at boot)" and status["settings"].endswith("sportstrack.env")
+    assert service.windows_status(run=answer("")) == {"installed": False, "service": "Sportstrack"}
+    assert service.windows_status(run=answer("Stopped Manual"))["enabled"] == "no (started by hand)"
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+
+    assert service.windows_status(run=missing)["active"] == "unavailable"
+    assert service.windows_settings_file({"ProgramData": r"D:\Data"}).parts[-2:] == (
+        "Sportstrack",
+        "sportstrack.env",
+    )
+
+
+def test_on_windows_the_service_command_points_at_the_installer(monkeypatch, capsys):
+    from sportstrack import system
+
+    monkeypatch.setattr(system, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        service, "windows_status", lambda **kw: {"installed": False, "service": "Sportstrack"}
+    )
+    assert cli.main(["service", "status"]) == 0 and "installed: False" in capsys.readouterr().out
+    assert cli.main(["service", "install"]) == 2
+    err = capsys.readouterr().err
+    assert "feature of the installer" in err and "ADDLOCAL=Service" in err
+
+
+def test_the_windows_service_keeps_its_files_in_programdata(tmp_path):
+    from sportstrack.backend import winservice
+
+    env = {"ProgramData": str(tmp_path / "ProgramData")}
+    settings_file = winservice.prepare(env)
+    home = tmp_path / "ProgramData" / "Sportstrack"
+    assert settings_file == home / "sportstrack.env" == service.windows_settings_file(env)
+    assert env["SPORTSTRACK_DATA_DIR"] == str(home) and env["SPORTSTRACK_SESSIONS_DIR"] == str(
+        home / "sessions"
+    )
+    assert env["SPORTSTRACK_CONFIG_DIR"] == str(home / "config") and env[
+        "SPORTSTRACK_CACHE_DIR"
+    ] == str(home / "cache")
+    # its default settings are valid ones: this machine only, the usual port
+    values = parse_env_file(settings_file)
+    settings = BackendSettings.from_env({**env, **values})
+    assert (settings.host, settings.port, settings.log_level) == ("127.0.0.1", 8765, "info")
+    # your changes stay, and a folder you gave is kept
+    settings_file.write_text("SPORTSTRACK_PORT=8800\n", encoding="utf-8")
+    env2 = {"ProgramData": env["ProgramData"], "SPORTSTRACK_SESSIONS_DIR": str(tmp_path / "D")}
+    winservice.prepare(env2)
+    assert settings_file.read_text(encoding="utf-8") == "SPORTSTRACK_PORT=8800\n"
+    assert env2["SPORTSTRACK_SESSIONS_DIR"] == str(tmp_path / "D")
+
+
+def test_service_run_is_for_windows(capsys):
+    assert cli.main(["service", "run"]) == 2
+    assert "Windows service" in capsys.readouterr().err

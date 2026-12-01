@@ -16,6 +16,7 @@ import platform
 import sys
 from typing import Any
 
+from ..system import total_memory
 from .inventory import GpuInfo, GpuReport, detect_gpus
 from .probe import probe_device
 from .torch_build import Finding, advise, check_installed
@@ -28,17 +29,6 @@ def _torch() -> Any:
         return torch
     except Exception:  # not installed, or a broken install: either way there is none to ask
         return None
-
-
-def _ram_bytes() -> int | None:
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("MemTotal:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError):
-        pass
-    return None
 
 
 def describe(g: GpuInfo) -> str:
@@ -156,7 +146,7 @@ def render(data: dict[str, Any], report: GpuReport) -> str:
 
 def run(args: argparse.Namespace) -> int:
     torch = _torch()
-    report = detect_gpus(torch_module=torch, ram_bytes=_ram_bytes())
+    report = detect_gpus(torch_module=torch, ram_bytes=total_memory())
     if args.install or args.torch_index:
         advice = advise(report, system=platform.system(), machine=platform.machine())
         if not advice.ok:

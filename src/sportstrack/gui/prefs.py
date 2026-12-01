@@ -485,7 +485,7 @@ class PrefsStore:
         self.path = Path(path) if path else config_dir() / "gui.json"
         self._lock = threading.RLock()
         self._default_sessions = str(
-            Path(default_sessions_dir or Path.cwd() / "out" / "live").resolve()
+            Path(default_sessions_dir or paths.default_sessions_dir()).resolve()
         )
         self._sessions_override: Path | None = None  # set by `sportstrack gui --sessions`
         self._data = self._defaults()
