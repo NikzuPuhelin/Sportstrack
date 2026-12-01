@@ -12,6 +12,11 @@
   newest extension in its cache otherwise, even one of another WiX); without Visual Studio the Visual C++ runtime comes
   from the Redistributable in System32; of Visual Studio's redistributables the newest *version* folder with the runtime
   is taken (not, say, `v143`); a 32-bit Python is refused. The smoke test takes the newest `.msi` and runs outside CI too.
+- CI's test jobs, failing since 0.12.0: four LTX adapter tests need Pillow, which only the `gpu`
+  extra brought (the `dev` extra has it now); on Windows the XDG tests compared the AppData folders, and
+  `python313._pth` and `THIRD-PARTY-NOTICES.txt` were written with `\r\r\n` line endings (now exactly `\r\n`). A
+  program started without a console on Windows keeps logging to its log when another running Sportstrack holds it open
+  (the log could not be renamed, and its output went nowhere).
 
 ## 0.13.0
 
