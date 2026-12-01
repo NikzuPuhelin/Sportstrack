@@ -9,8 +9,10 @@ server, fills the workflow in, queues it, waits and takes the video that comes o
 
 Placeholders (a string that is exactly ``{seed}`` becomes the number; ``{prompt}`` inside a longer text is replaced
 in the text): ``{pose} {depth} {boxes} {proxy} {trail} {topdown} {source} {first_frame} {reference_1..3}`` (files:
-uploaded, replaced by the name the server gives them), ``{prompt} {negative}`` and ``{seed} {frames} {fps} {width}
-{height} {index}``.
+uploaded, replaced by the name the server gives them), ``{prompt} {negative} {movement}`` (``{movement}``: the
+players', the ball's and the camera's movement the tracking measured, in sentences) and ``{seed} {frames} {fps}
+{width} {height} {index} {first_frame_index} {strength}`` (the frame of the clip the first frame shows - a chained
+one lies on the overlap; how strictly to follow the skeletons, 0.7..1.0 from how well the clip was tracked).
 
 The protocol (``/prompt``, ``/history``, ``/view``, ``/upload/image``, ``/system_stats``, ``/object_info``) is
 ComfyUI's own; the client here is checked against a stand-in server in the tests, not against ComfyUI itself.
@@ -33,12 +35,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..motion import reference_strength
 from .base import ClipJob, EngineError, Progress, read_frames, write_frames
 
 FILE_KEYS = ("pose", "depth", "boxes", "proxy", "trail", "topdown", "source", "first_frame")
 REFERENCE_KEYS = ("reference_1", "reference_2", "reference_3")
-TEXT_KEYS = ("prompt", "negative")
-NUMBER_KEYS = {"seed": int, "frames": int, "width": int, "height": int, "index": int, "fps": float}
+TEXT_KEYS = ("prompt", "negative", "movement")
+NUMBER_KEYS = {
+    "seed": int, "frames": int, "width": int, "height": int, "index": int, "fps": float, "first_frame_index": int,
+    "strength": float,
+}  # fmt: skip
 PLACEHOLDERS = (*FILE_KEYS, *REFERENCE_KEYS, *TEXT_KEYS, *NUMBER_KEYS)
 VIDEO_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv", ".gif", ".avi")
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
@@ -393,10 +399,11 @@ class ComfyEngine:
             "height": job.size[1],
             "index": job.index,
             "fps": job.fps,
+            "first_frame_index": job.first_frame_index,
+            "strength": reference_strength(job.quality),
         }
-        filled = fill_workflow(
-            self.workflow, {"prompt": job.prompt, "negative": job.negative}, numbers, files
-        )
+        texts = {"prompt": job.prompt, "negative": job.negative, "movement": job.movement}
+        filled = fill_workflow(self.workflow, texts, numbers, files)
         prompt_id = self.client.queue(filled)
         entry = self._wait(prompt_id, job.name)
         outputs = find_video_outputs(entry)

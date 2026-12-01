@@ -77,7 +77,7 @@ def shot_scale(person_frac: float) -> str:
     return "very wide shot"
 
 
-def _speed_word(bh_per_s: float) -> str:
+def gait_word(bh_per_s: float) -> str:
     """Body heights per second -> a gait (1 body height ~ 1.8 m)."""
     if bh_per_s < 0.25:
         return "standing almost still"
@@ -193,7 +193,7 @@ def describe(
             h = float(np.median([o[2] for o in obs]))
             speeds.append(float(np.hypot(*d)) / h / dt)
             dxs.append(float(d[0]) / h)
-    gait = _speed_word(float(np.median(speeds))) if speeds else None
+    gait = gait_word(float(np.median(speeds))) if speeds else None
     direction = None
     if dxs and abs(float(np.median(dxs))) > 0.15:
         direction = "from left to right" if float(np.median(dxs)) > 0 else "from right to left"
@@ -321,4 +321,4 @@ def describe(
     return Caption(short, dense, timeline, facts)
 
 
-__all__ = ["NEGATIVE", "STYLES", "Caption", "describe", "shot_scale"]
+__all__ = ["NEGATIVE", "STYLES", "Caption", "describe", "gait_word", "shot_scale"]

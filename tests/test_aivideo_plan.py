@@ -35,7 +35,7 @@ def gpu(vram, cc=(8, 6), ram=64.0, name=""):
 
 
 def test_every_family_describes_itself_consistently():
-    assert set(FAMILIES) == {"animatediff", "wan-vace-1.3b", "wan-vace-14b"}
+    assert set(FAMILIES) == {"animatediff", "wan-vace-1.3b", "wan-vace-14b", "ltx-2.5"}
     for f in FAMILIES.values():
         assert set(f.controls) <= set(CONTROL_KINDS) and f.component("main") and f.component("vae")
         assert f.size[0] % f.multiple == 0 and f.size[1] % f.multiple == 0
@@ -206,11 +206,13 @@ def test_a_card_without_enough_memory_gets_a_smaller_picture_and_the_pack_option
 
 def test_what_does_not_fit_even_the_smallest_says_why_and_what_would():
     p = plan("wan-vace-14b", gpu(7.6, (8, 6), ram=16))
-    assert (
-        not p.ok
-        and "main memory" in p.reason
-        and set(p.alternatives) == {"animatediff", "wan-vace-1.3b"}
-    )
+    # every model is loaded into the main memory first: with 16 GB only AnimateDiff can be (Wan 1.3B's text encoder
+    # alone is 11 GB)
+    assert not p.ok and "main memory" in p.reason and set(p.alternatives) == {"animatediff"}
+    assert set(plan("wan-vace-14b", gpu(7.6, (8, 6), ram=32)).alternatives) == {
+        "animatediff",
+        "wan-vace-1.3b",
+    }
     q = plan("wan-vace-14b", gpu(7.6, (8, 6), ram=512), 81, (1280, 720))
     assert q.ok is False or q.resized  # at 720p it must give way somewhere
     old = plan("wan-vace-1.3b", gpu(8, (7, 5)))

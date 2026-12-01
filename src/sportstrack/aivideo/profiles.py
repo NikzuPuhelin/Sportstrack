@@ -112,6 +112,13 @@ PROFILES: dict[str, Profile] = {
             "works for video-to-video.",
         ),
         Profile(
+            "ltx-2.5", "LTX-2.5 (distilled) + Union Control IC-LoRA", 24.0, 121, "8n+1",
+            ((1024, 576), (1216, 704), (768, 512)), 64, ("pose", "depth"), 10,
+            "What `aivideo run --engine local --family ltx-2.5` generates: 24 fps, frames in steps of 8 (+1), sizes in "
+            "multiples of 64 (the control LoRA reads the skeleton video at half size). An overlap of 10 frames puts the "
+            "previous clip's last frame exactly on a frame LTX can be conditioned on.",
+        ),
+        Profile(
             "hunyuanvideo", "HunyuanVideo (video-to-video)", 24.0, 129, "4n+1", ((1280, 720), (960, 544)), 16,
             ("proxy",), 5,
             "No pose control in the base model: use the previs picture as a video-to-video input and let the prompt "

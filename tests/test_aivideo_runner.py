@@ -3,12 +3,14 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
 from sportstrack.aivideo.demo import football_scene
+from sportstrack.aivideo.motion import reference_strength
 from sportstrack.aivideo.pack import PackOptions, build_pack
 from sportstrack.aivideo.runner import (
     BADGE_TEXT,
@@ -209,6 +211,26 @@ def test_the_next_clip_starts_from_the_last_frame_of_the_previous_one(tmp_path):
         "generated/last_000.png"
     )  # the last frame of the result before
     assert cv2.imread(calls[1]["--first-frame"]).shape == (96, 160, 3)
+
+
+def test_a_command_gets_the_movement_the_tracking_measured_and_the_frame_its_first_frame_shows(
+    tmp_path, pack
+):
+    extra = "--movement {movement} --strength {strength} --at {first_frame_index} --overlap {overlap} --motion {motion}"
+    run_pack(pack, gen_cmd(tmp_path, extra).replace("--first-frame {first_frame} ", ""), badge=None)
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    clips = json.loads((pack / "manifest.json").read_text())["clips"]
+    assert len(calls) == len(clips) == 3
+    for call, clip in zip(calls, clips, strict=True):
+        motion = json.loads(Path(call["--motion"]).read_text())
+        # one argument, however many sentences: the measured movement of this clip's players and ball
+        assert motion["sentences"] and call["--movement"] == " ".join(motion["sentences"])
+        assert call["--strength"] == f"{reference_strength(clip['suitability']['score']):g}"
+        assert 0.7 <= float(call["--strength"]) <= 1.0
+    # no footage: clip 0 starts from nothing; the next ones overlap the clip before by 3 frames and start from its
+    # last frame, which is their frame 2
+    assert [c["--overlap"] for c in calls] == ["0", "3", "3"]
+    assert [c["--at"] for c in calls] == ["0", "2", "2"]
 
 
 def test_a_command_that_needs_footage_is_refused_for_a_pack_without_it(tmp_path, pack):
