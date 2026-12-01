@@ -14,4 +14,4 @@ Package layout mirrors the five pipeline stages in the MVP specification:
     clip.py       Offline tracking of a video file (people + ball) into text / CSV / video
 """
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"

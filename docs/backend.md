@@ -112,7 +112,8 @@ their end records. It restarts after a crash (not after exit code 2 or 3: a wron
 fixed by trying again - `systemctl status` shows it), and the system unit is sandboxed (read-only system, no new
 privileges, only the camera devices) - `sportstrack service print` shows the files without installing anything.
 
-`sportstrack service install | uninstall | status | print` does the service part by itself.
+`sportstrack service install | uninstall | status | print` does the service part by itself. On Windows the service is
+the installer's *Background service* feature (the Windows service *Sportstrack*): [docs/windows.md](windows.md).
 
 ### Upgrading from ReplayMaster
 
