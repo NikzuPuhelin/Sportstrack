@@ -1,4 +1,4 @@
-# ReplayMaster
+# Sportstrack
 
 Tracks players and equipment from several cameras or from a video file, and gives you per-athlete 3D skeletons with
 persistent IDs, speeds, events and the ball - in a web interface, as files, and as input for AI video models.
