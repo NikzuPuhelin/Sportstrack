@@ -233,7 +233,9 @@ def redirect_windowless_output(log_file: str | Path) -> Path | None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > LOG_LIMIT:
-            path.replace(path.with_suffix(path.suffix + ".1"))
+            # (Windows cannot rename a log another running Sportstrack holds open: then it is appended to)
+            with contextlib.suppress(OSError):
+                path.replace(path.with_suffix(path.suffix + ".1"))
         stream: TextIO = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 (lives as long as the program)
     except OSError:
         stream = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115

@@ -105,6 +105,7 @@ def test_a_program_without_a_console_writes_to_a_log_instead(monkeypatch, tmp_pa
     sys.stdout.flush()
     assert log.read_text(encoding="utf-8") == "hello from pythonw\nan error, kept\n"
     # a log that has grown too big is started afresh, the old one kept beside it
+    sys.stdout.close()  # (the program that wrote it has ended: Windows renames no open file)
     monkeypatch.setattr(system, "LOG_LIMIT", 10)
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
@@ -113,6 +114,21 @@ def test_a_program_without_a_console_writes_to_a_log_instead(monkeypatch, tmp_pa
     sys.stdout.flush()
     assert log.read_text(encoding="utf-8") == "new\n"
     assert (tmp_path / "logs" / "sportstrack.log.1").read_text(encoding="utf-8").startswith("hello")
+    # one that another running Sportstrack holds open (Windows cannot rename it) is appended to instead
+    sys.stdout.close()
+    log.write_text("x" * 20, encoding="utf-8")
+
+    def in_use(self, target):
+        raise PermissionError(13, "in use by another process")
+
+    monkeypatch.setattr(system.Path, "replace", in_use)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert system.redirect_windowless_output(log) == log
+    print("still logged")
+    sys.stdout.flush()
+    assert log.read_text(encoding="utf-8") == "x" * 20 + "still logged\n"
+    sys.stdout.close()
 
 
 def test_a_message_box_is_only_shown_on_windows():
