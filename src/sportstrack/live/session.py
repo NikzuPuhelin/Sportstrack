@@ -51,6 +51,7 @@ from ..export import (
     build_metadata,
     to_jsonable,
 )
+from ..system import stop_signals
 from .capture import CameraStream, CaptureSettings, CvGrabber, FrameGrabber, LiveCapture
 from .devices import assign_camera_ids, is_file_source, list_capture_devices, parse_source
 from .display import DisplayUnavailable, MjpegServer, WindowSink
@@ -817,7 +818,7 @@ class LiveSession:
             logger.info("signal %d received; finishing up", signum)
             self.stop_event.set()
 
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in stop_signals():
             previous[sig] = signal.signal(sig, handler)
 
         def restore() -> None:

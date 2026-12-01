@@ -21,8 +21,20 @@ from typing import Protocol
 import cv2
 import numpy as np
 
+from .. import system
 from ..video import fourcc as fourcc_code
-from .devices import SourceSpec
+from .devices import SourceSpec, capture_target
+
+
+def device_backend() -> int:
+    """OpenCV's capture backend for a local camera here: V4L2 on Linux, DirectShow on Windows (the order
+    :func:`~sportstrack.live.devices.list_capture_devices` lists cameras in), AVFoundation on macOS."""
+    if system.IS_WINDOWS:
+        return cv2.CAP_DSHOW
+    if system.IS_MACOS:
+        return cv2.CAP_AVFOUNDATION
+    return cv2.CAP_V4L2
+
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +106,7 @@ BACKLOG_LIVE_READS = 3
 
 
 class CvGrabber:
-    """OpenCV capture for a V4L2 device, a video file or a network stream."""
+    """OpenCV capture for a local camera (V4L2, DirectShow), a video file or a network stream."""
 
     def __init__(self, spec: SourceSpec, settings: CaptureSettings | None = None):
         self.spec = spec
@@ -109,12 +121,18 @@ class CvGrabber:
 
     def open(self) -> None:
         s = self.settings
-        backend = cv2.CAP_V4L2 if self.spec.v4l2 else cv2.CAP_ANY
+        backend = device_backend() if self.spec.device else cv2.CAP_ANY
         cap = self._open(backend)
         if not cap.isOpened():
             cap.release()
-            raise CaptureOpenError(f"cannot open {self.spec.label}")
-        if self.spec.v4l2:
+            hint = (
+                " (in use by another program? Or camera access is off: Settings > Privacy & security > Camera,"
+                " 'Let desktop apps access your camera')"
+                if self.spec.device and system.IS_WINDOWS
+                else ""
+            )
+            raise CaptureOpenError(f"cannot open {self.spec.label}{hint}")
+        if self.spec.device:
             # The FOURCC must be set before the size, or many UVC drivers fall back to YUYV
             # (uncompressed), which caps the frame rate and saturates the USB bus.
             if s.fourcc:
@@ -140,7 +158,7 @@ class CvGrabber:
         self._waited = 0
 
     def _open(self, backend: int) -> cv2.VideoCapture:
-        target = self.spec.target
+        target = capture_target(self.spec)
         is_url = isinstance(target, str) and "://" in target
         if is_url and str(target).startswith(("rtsp://", "rtsps://")):
             # UDP loses packets and is often blocked; TCP is what cameras are used with
@@ -161,7 +179,7 @@ class CvGrabber:
         cap = self._cap
         if cap is None:
             return None
-        paced = not self.spec.v4l2 and self.settings.realtime_files and self.fps > 0
+        paced = not self.spec.device and self.settings.realtime_files and self.fps > 0
         if paced and str(self.spec.target).split("://")[0] in ("rtsp", "http", "https", "rtmp"):
             paced = False  # network streams are paced by the sender
         if paced:
@@ -183,7 +201,7 @@ class CvGrabber:
                         continue  # it waited for the network - or the CPU was busy: not sure yet
                 self._drain_until = 0.0  # frames arrive in real time: the backlog is gone
             break
-        if not ok and self.settings.loop_files and not self.spec.v4l2:
+        if not ok and self.settings.loop_files and not self.spec.device:
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
             ok, frame = cap.read()
         return frame if ok and frame is not None else None

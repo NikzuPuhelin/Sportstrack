@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -275,15 +276,50 @@ def _cmd_models(args: argparse.Namespace) -> int:
 # ----------------------------------------------------------------------------- service
 
 
-def _cmd_service(args: argparse.Namespace) -> int:
-    import os
-
+def _windows_service(args: argparse.Namespace) -> int:
     from . import service
 
+    if args.action == "status":
+        for key, value in service.windows_status().items():
+            print(f"  {key}: {value}")
+        return 0
+    if args.action == "run":
+        from .winservice import run
+
+        return run()
+    settings_file = service.windows_settings_file()
+    if args.action == "print":
+        print(
+            f"# the Windows service's settings (change them, then: Restart-Service {service.WINDOWS_SERVICE})"
+        )
+        print(f"# {settings_file}")
+        with contextlib.suppress(OSError):
+            print(settings_file.read_text(encoding="utf-8"))
+        return 0
+    print(
+        "On Windows the background service is a feature of the installer:\n"
+        "  Settings > Apps > Installed apps > Sportstrack > Modify > Background service, or as administrator:\n"
+        "  msiexec /i Sportstrack-<version>-x64.msi ADDLOCAL=Service      (REMOVE=Service takes it away)\n"
+        f"Its settings: {settings_file}",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def _cmd_service(args: argparse.Namespace) -> int:
+    from .. import system
+    from . import service
+
+    if system.IS_WINDOWS:
+        return _windows_service(args)
+    if args.action == "run":
+        print("`service run` is what the Windows service runs; on Linux systemd runs `sportstrack serve`",
+              file=sys.stderr)  # fmt: skip
+        return 2
     settings = _settings(args)
     if settings is None:
         return 2
-    scope = "system" if args.system or (not args.user and os.geteuid() == 0) else "user"
+    scope = "system" if args.system or (not args.user and system.is_admin()) else "user"
     spec = service.ServiceSpec(
         scope=scope,
         host=args.listen or settings.host,
@@ -489,7 +525,11 @@ def add_parsers(sub) -> None:
         description="--system (root): /etc/systemd/system, its own user, started at boot. "
         "--user: ~/.config/systemd/user, runs as you. `print` shows the files without writing anything.",
     )
-    se.add_argument("action", choices=("install", "uninstall", "status", "print"))
+    se.add_argument(
+        "action",
+        choices=("install", "uninstall", "status", "print", "run"),
+        help="run: what the Windows service runs (Windows starts it)",
+    )
     scope = se.add_mutually_exclusive_group()
     scope.add_argument(
         "--system", action="store_true", help="a system service (default when run as root)"

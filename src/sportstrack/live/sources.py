@@ -4,7 +4,8 @@ A **source** is what a person sees ("HD Pro Webcam C920", "Front door", "match.m
 what a running session makes of it (a capture thread, a tracker, a tile in the picture, a recording).
 The :class:`SourceRegistry` knows two kinds of source:
 
-* *discovered* - every capture device Linux reports (``/dev/video0`` ...), found by itself;
+* *discovered* - every capture device the system reports (``/dev/video0`` ... on Linux, ``video0`` ... on
+  Windows), found by itself;
 * *saved* - network streams (``rtsp://``, ``rtmp://``, ``http(s)://``) and video files that somebody
   added; they are remembered, but only **connected** ones are ever listed.  A stream whose host does
   not answer, a file that was moved, a webcam that was unplugged simply is not there - it appears
@@ -35,7 +36,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .devices import SourceSpec, list_capture_devices, mask_target, parse_source
+from .devices import (
+    SourceSpec,
+    device_target,
+    is_device_target,
+    list_capture_devices,
+    mask_target,
+    parse_source,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +65,7 @@ class SavedSource:
 
     id: str
     name: str
-    target: str  # a URL or a file path (never a /dev/video node: those are discovered)
+    target: str  # a URL or a file path (never a camera: those are discovered)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -113,7 +121,7 @@ def classify_target(raw: str) -> tuple[str, str]:
         raise SourceError("enter a stream address or the path of a video file")
     m = _VIDEO_NODE.match(s)
     if m:
-        return CAMERA, f"/dev/video{int(m.group(1))}"
+        return CAMERA, device_target(int(m.group(1)))
     if "://" in s:
         parts = urlsplit(s)
         scheme = parts.scheme.lower()
@@ -141,7 +149,7 @@ def kind_of(target: str) -> str:
     """The kind of an already canonical target."""
     if "://" in target:
         return STREAM
-    return CAMERA if target.startswith("/dev/video") else FILE
+    return CAMERA if is_device_target(target) else FILE
 
 
 def default_name(kind: str, target: str) -> str:
@@ -192,7 +200,7 @@ def check_reachable(target: str, kind: str, timeout: float = 1.5) -> tuple[bool,
 
 
 def scan_cameras() -> list[SourceInfo]:
-    """Every capture device Linux reports right now (usable ones, and ones that cannot be opened)."""
+    """Every capture device the system reports right now (usable ones, and ones that cannot be opened)."""
     out = []
     for d in list_capture_devices(include_unusable=True):
         if not d.can_capture and not d.error:

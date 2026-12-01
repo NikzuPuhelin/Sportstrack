@@ -35,7 +35,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__
+from . import __version__, system
 from .config import dump_config, load_config
 
 
@@ -230,7 +230,12 @@ def _cmd_devices(args: argparse.Namespace) -> int:
             for d in hidden:
                 print(f"  {d.path}: {d.error}", file=sys.stderr)
         else:
-            print("No video capture devices found (nothing under /dev/video*).", file=sys.stderr)
+            where = (
+                "DirectShow lists no video input"
+                if system.IS_WINDOWS
+                else "nothing under /dev/video*"
+            )
+            print(f"No video capture devices found ({where}).", file=sys.stderr)
         return 1
     print(f"{'DEVICE':<14}{'NAME':<34}{'DRIVER':<12}{'BUS':<24}STATUS")
     for d in devices:
@@ -368,20 +373,44 @@ def _cmd_gui(args: argparse.Namespace) -> int:
     from .gui import install_launcher, run_gui
 
     if args.install_launcher:
+        if system.bundle_info() is not None:
+            print("Sportstrack is in the Start menu already: the installer put it there.")
+            return 0
         for path in install_launcher():
             print(f"wrote {path}")
         print("Sportstrack now appears in your application menu.")
         return 0
-    return run_gui(
-        args.host,
-        args.port,
-        sessions_dir=args.sessions,
-        open_browser=not args.no_browser,
-        app_mode=args.app,
-        quit_when_closed=args.quit_when_closed,
-        token=args.token,
-        extra_hosts=tuple(args.allow_host or ()),
-    )
+    errors: list[str] = []
+
+    def announce(message: str) -> None:
+        print(message)
+        if message.startswith("error:"):
+            errors.append(message.removeprefix("error:").strip())
+
+    try:
+        code = run_gui(
+            args.host,
+            args.port,
+            sessions_dir=args.sessions,
+            open_browser=not args.no_browser,
+            app_mode=args.app,
+            quit_when_closed=args.quit_when_closed,
+            token=args.token,
+            extra_hosts=tuple(args.allow_host or ()),
+            announce=announce,
+        )
+    except Exception as exc:
+        if WINDOWLESS_LOG is None:
+            raise
+        logging.getLogger(__name__).exception("the interface stopped")
+        errors.append(f"{type(exc).__name__}: {exc}")
+        code = 1
+    if code and WINDOWLESS_LOG is not None:  # started from the Start menu: nobody sees a console
+        system.show_error(
+            "Sportstrack",
+            f"Sportstrack could not start: {errors[-1] if errors else 'see the log'}\n\nLog: {WINDOWLESS_LOG}",
+        )
+    return code
 
 
 def _fmt3(v) -> str:
@@ -641,7 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--devices",
         nargs="+",
         metavar="DEV",
-        help="cameras: /dev/video0, 2, rtsp://..., clip.mp4 (2D tracking)",
+        help="cameras: 2 (or video2; /dev/video2 on Linux), rtsp://..., clip.mp4 (2D tracking)",
     )
     src.add_argument(
         "--demo",
@@ -783,7 +812,23 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+# where a program started without a console (pythonw.exe, the Start menu) writes what it says; None with a console
+WINDOWLESS_LOG: Path | None = None
+
+
 def main(argv: list[str] | None = None) -> int:
+    global WINDOWLESS_LOG
+    words = sys.argv[1:] if argv is None else list(argv)
+    if system.IS_WINDOWS and words[:2] == ["service", "run"]:
+        from .backend import winservice
+
+        winservice.prepare()  # the service's own folders, before it writes a line
+    if sys.stdout is None or sys.stderr is None:
+        from .backend import paths
+
+        WINDOWLESS_LOG = system.redirect_windowless_output(
+            paths.data_dir() / "logs" / "sportstrack.log"
+        )
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=(logging.WARNING, logging.INFO, logging.DEBUG)[min(args.verbose, 2)],

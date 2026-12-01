@@ -1,6 +1,8 @@
 """Where things live and the settings read from the environment - and that what the project's old name
 (ReplayMaster, before 0.12) left behind keeps working: its variables and folders are still read, the new ones win."""
 
+import json
+
 import pytest
 
 from sportstrack.backend import paths
@@ -82,3 +84,61 @@ def test_models_left_in_the_old_data_folder_are_found_by_a_new_user_install(tmp_
     # a data folder named by a variable holds its own models
     named = {**xdg, "REPLAYMASTER_DATA_DIR": str(tmp_path / "srv")}
     assert paths.models_dir(named) == tmp_path / "srv/models"
+
+
+# ------------------------------------------------------------------------------- Windows and its installation
+
+
+def test_on_windows_the_folders_are_under_appdata_and_localappdata(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "WINDOWS", True)
+    env = {"APPDATA": str(tmp_path / "Roaming"), "LOCALAPPDATA": str(tmp_path / "Local")}
+    assert paths.config_dir(env) == tmp_path / "Roaming" / "Sportstrack"
+    assert paths.data_dir(env) == tmp_path / "Local" / "Sportstrack"
+    assert paths.cache_dir(env) == tmp_path / "Local" / "Sportstrack" / "Cache"
+    assert paths.models_dir(env) == tmp_path / "Local" / "Sportstrack" / "models"
+    assert paths.token_file(env) == tmp_path / "Roaming" / "Sportstrack" / "token"
+    # XDG variables (a Git Bash, MSYS2) do not move a Windows program's folders; ours still do
+    env |= {"XDG_CONFIG_HOME": str(tmp_path / "xdg"), "SPORTSTRACK_CACHE_DIR": str(tmp_path / "c")}
+    assert paths.config_dir(env) == tmp_path / "Roaming" / "Sportstrack"
+    assert paths.cache_dir(env) == tmp_path / "c"
+    # without the variables: the profile's own AppData folders
+    monkeypatch.setattr(paths.Path, "home", classmethod(lambda cls: tmp_path / "me"))
+    assert paths.config_dir({}) == tmp_path / "me" / "AppData" / "Roaming" / "Sportstrack"
+    assert paths.data_dir({}) == tmp_path / "me" / "AppData" / "Local" / "Sportstrack"
+
+
+def bundle(tmp_path, monkeypatch):
+    """A Windows installation in ``tmp_path``: its python folder (with the marker) and its model files."""
+    root = tmp_path / "Program Files" / "Sportstrack"
+    (root / "python").mkdir(parents=True)
+    (root / "models").mkdir()
+    (root / "python" / "sportstrack-bundle.json").write_text(
+        json.dumps({"kind": "windows-msi", "version": "1.0", "models": "../models"})
+    )
+    monkeypatch.setattr(paths.system.sys, "prefix", str(root / "python"))
+    return root
+
+
+def test_the_installations_model_files_are_found_after_your_own(monkeypatch, tmp_path, xdg):
+    from sportstrack.backend import weights
+
+    root = bundle(tmp_path, monkeypatch)
+    (root / "models" / "yolov8s.pt").write_bytes(b"shipped")
+    mine = paths.models_dir(xdg)
+    assert paths.models_search_path(xdg) == [mine, (root / "models").resolve()]
+    monkeypatch.setenv("XDG_DATA_HOME", xdg["XDG_DATA_HOME"])
+    assert weights.find("yolov8s.pt") == (root / "models" / "yolov8s.pt").resolve()
+    # one you downloaded (or put there) wins over the one that came with the program
+    mine.mkdir(parents=True)
+    (mine / "yolov8s.pt").write_bytes(b"mine")
+    assert weights.find("yolov8s.pt") == mine / "yolov8s.pt"
+    # a path is a path, with either slash
+    assert weights.find("models/yolov8s.pt") is None and weights.find("./yolov8s.pt") is None
+
+
+def test_the_installation_keeps_its_sessions_in_the_videos_folder(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert paths.default_sessions_dir() == tmp_path / "out" / "live"  # pip / a checkout: as always
+    bundle(tmp_path, monkeypatch)
+    monkeypatch.setattr(paths.system, "videos_folder", lambda: tmp_path / "Videos")
+    assert paths.default_sessions_dir() == tmp_path / "Videos" / "Sportstrack"

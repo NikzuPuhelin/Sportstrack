@@ -16,6 +16,7 @@ from typing import Any
 
 from ...gpu.inventory import GpuReport, detect_gpus
 from ...gpu.probe import ProbeResult, probe_device
+from ...system import available_memory
 from .adapters import ADAPTERS, Adapter
 from .base import ClipJob, EngineError, Progress, frames_look_blank, read_frames, write_frames
 from .families import FAMILIES, QUALITY_ORDER, Family, get_family
@@ -29,14 +30,9 @@ MAX_ATTEMPTS = 14
 
 
 def available_ram_gb() -> float | None:
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 2**20
-    except (OSError, ValueError):
-        pass
-    return None
+    """Main memory free now, in GB (``None`` where the system does not say)."""
+    free = available_memory()
+    return None if free is None else free / 2**30
 
 
 def _total_ram_bytes() -> int | None:

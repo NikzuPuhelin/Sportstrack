@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import __version__
+from .. import __version__, system
 from . import paths, weights
 from .paths import BackendSettings
 
@@ -133,34 +133,14 @@ class Report:
 # ----------------------------------------------------------------------------- what the checks look at
 
 
-def _meminfo() -> int | None:
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("MemTotal:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
-
-
-def _cpu_model() -> str:
-    try:
-        with open("/proc/cpuinfo", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("model name"):
-                    return line.partition(":")[2].strip()
-    except OSError:
-        pass
-    return platform.processor() or platform.machine()
-
-
 def _port_is_free(host: str, port: int) -> bool:
     if port == 0:
         return True
     try:
         with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            system.claim_port(
+                s
+            )  # (on Windows exclusively: a shared bind would say a busy port is free)
             s.bind((host or "0.0.0.0", port))
         return True
     except OSError:
@@ -185,7 +165,7 @@ def _installed_version(name: str) -> str | None:
 def _gpu_report() -> Any:
     from ..gpu import detect_gpus
 
-    return detect_gpus(ram_bytes=_meminfo())
+    return detect_gpus(ram_bytes=system.total_memory())
 
 
 def _list_cameras() -> list[Any]:
@@ -212,9 +192,9 @@ class Context:
     disk_usage: Callable[[Path], Any] = shutil.disk_usage
     cameras: Callable[[], list[Any]] = _list_cameras
     gpus: Callable[[], Any] = _gpu_report  # the NVIDIA GPUs (a sportstrack.gpu.GpuReport)
-    memory: Callable[[], int | None] = _meminfo
+    memory: Callable[[], int | None] = system.total_memory
     cpu_count: Callable[[], int | None] = os.cpu_count
-    cpu_model: Callable[[], str] = _cpu_model
+    cpu_model: Callable[[], str] = system.cpu_model
     system: Callable[[], str] = platform.system
     port_free: Callable[[str, int], bool] = _port_is_free
     reachable: Callable[[str], bool] = _reachable
@@ -231,7 +211,7 @@ class Context:
                 PrefsStore().sessions_dir
             )  # (what the saved settings say; reading changes nothing)
         except Exception:
-            return Path.cwd() / "out" / "live"
+            return paths.default_sessions_dir()
 
     def config(self) -> Any:
         """The tracking configuration a session would run with (defaults + saved settings)."""
@@ -277,13 +257,22 @@ def check_python(ctx: Context) -> Check:
 
 
 def check_platform(ctx: Context) -> Check:
-    system, machine = ctx.system(), platform.machine()
-    if system == "Linux":
-        return Check("platform", "Platform", OK, f"Linux {machine}", data={"system": system})
+    name, machine = ctx.system(), platform.machine()
+    if name == "Linux":
+        return Check("platform", "Platform", OK, f"Linux {machine}", data={"system": name})
+    if name == "Windows":
+        bundle = system.bundle_info()
+        how = (
+            f"installed by the Windows installer in {Path(bundle['_root']).parent}"
+            if bundle
+            else ""
+        )
+        return Check("platform", "Platform", OK, f"Windows {platform.release()} {machine}", detail=how,
+                     data={"system": name, "bundle": bool(bundle)})  # fmt: skip
     return Check(
-        "platform", "Platform", WARN, f"{system} {machine}: no live cameras here",
-        detail="Cameras are read through Linux (V4L2); video files and network streams work everywhere.",
-        data={"system": system},
+        "platform", "Platform", WARN, f"{name} {machine}: cameras are not listed here",
+        detail="A camera is opened by its number (0, 1 ...); video files and network streams work everywhere.",
+        data={"system": name},
     )  # fmt: skip
 
 
@@ -353,28 +342,33 @@ def check_opencv(ctx: Context) -> Check:
 
     ffmpeg = yes("FFMPEG:")
     v4l = yes("v4l/v4l2:") or yes("V4L/V4L2:")
+    windows = ctx.system() == "Windows"
+    dshow = yes("DirectShow:")
+    data: dict[str, Any] = {"ffmpeg": ffmpeg, "v4l2": v4l}
+    if windows:
+        data["directshow"] = dshow
     if ctx.installed("opencv-python") and ctx.installed("opencv-python-headless"):
         return Check(
             "opencv", "OpenCV video support", WARN,
-            "opencv-python and opencv-python-headless are both installed: they overwrite each other's files, "
-            "and the full build needs a graphics library (libGL) that servers do not have",
-            fix=OPENCV_FIX, data={"ffmpeg": ffmpeg, "v4l2": v4l, "double_install": True},
+            "opencv-python and opencv-python-headless are both installed: they overwrite each other's files"
+            + ("" if windows else ", and the full build needs a graphics library (libGL) that servers do not have"),
+            fix=OPENCV_FIX, data={**data, "double_install": True},
         )  # fmt: skip
     problems = []
     if not ffmpeg:
         problems.append("no FFmpeg: video files and network streams cannot be read")
     if ctx.system() == "Linux" and not v4l:
         problems.append("no V4L2: cameras cannot be read")
+    if windows and not dshow:
+        problems.append("no DirectShow: cameras cannot be read")
     if problems:
         return Check(
             "opencv", "OpenCV video support", WARN, "; ".join(problems),
             fix="pip install --force-reinstall opencv-python-headless   (the distribution's OpenCV may lack them)",
-            data={"ffmpeg": ffmpeg, "v4l2": v4l},
+            data=data,
         )  # fmt: skip
-    return Check(
-        "opencv", "OpenCV video support", OK, "FFmpeg" + (" and V4L2" if v4l else ""),
-        data={"ffmpeg": ffmpeg, "v4l2": v4l},
-    )  # fmt: skip
+    cameras = " and DirectShow" if windows and dshow else (" and V4L2" if v4l else "")
+    return Check("opencv", "OpenCV video support", OK, "FFmpeg" + cameras, data=data)
 
 
 def _models_status(ctx: Context) -> str:
@@ -413,9 +407,13 @@ def check_weights(ctx: Context) -> Check:
     wanted = [(cfg.pose.weights, "people"), (cfg.equipment.weights, "objects")]
     problems: list[str] = []
     notes: list[str] = []
-    data: dict[str, Any] = {"models_dir": str(paths.models_dir(ctx.environ))}
+    search = paths.models_search_path(ctx.environ)
+    data: dict[str, Any] = {
+        "models_dir": str(search[0]),
+        "models_search_path": [str(d) for d in search],
+    }
     for name, role in wanted:
-        found = weights.find(name, paths.models_dir(ctx.environ))
+        found = weights.find(name, search)
         if found is None:
             problems.append(f"{name} ({role}) is missing")
             continue
@@ -437,7 +435,7 @@ def check_weights(ctx: Context) -> Check:
         status = _models_status(ctx)
         return Check(
             "weights", "Model files", status, "; ".join(problems),
-            detail=f"looked in {data['models_dir']}",
+            detail=f"looked in {' and '.join(data['models_search_path'])}",
             fix="sportstrack models fetch   (downloads and verifies them)", data=data,
         )  # fmt: skip
     return Check("weights", "Model files", OK, "; ".join(notes), data=data)
@@ -512,8 +510,13 @@ def check_gpu(ctx: Context) -> Check:
 
 
 def check_cameras(ctx: Context) -> Check:
-    if ctx.system() != "Linux":
-        return Check("cameras", "Cameras", SKIP, "cameras are read through Linux (V4L2)")
+    if ctx.system() not in ("Linux", "Windows"):
+        return Check(
+            "cameras",
+            "Cameras",
+            SKIP,
+            "cameras are listed on Linux (V4L2) and Windows (DirectShow)",
+        )
     try:
         found = ctx.cameras()
     except Exception as exc:

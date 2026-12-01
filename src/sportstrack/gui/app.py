@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, urlparse
 
 import cv2
 
-from .. import __version__
+from .. import __version__, system
 from ..calibration import CameraModel
 from ..live import (
     CaptureSettings,
@@ -856,6 +856,18 @@ def _make_handler(app: GuiApp):
     return Handler
 
 
+class _HttpServer(ThreadingHTTPServer):
+    """The HTTP server, with its port to itself: Python asks for ``SO_REUSEADDR``, which on Windows would let
+    another program bind the same port and receive this one's requests (see :func:`~sportstrack.system.claim_port`)."""
+
+    allow_reuse_address = not system.IS_WINDOWS
+
+    def server_bind(self) -> None:
+        if system.IS_WINDOWS:
+            system.claim_port(self.socket)
+        super().server_bind()
+
+
 class GuiServer:
     """Owns the HTTP server and the :class:`GuiApp`; ``start()`` runs it on a thread."""
 
@@ -879,7 +891,7 @@ class GuiServer:
             session_cls=session_cls,
             sources=sources,
         )
-        self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.app))
+        self._httpd = _HttpServer((host, port), _make_handler(self.app))
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
         self._thread: threading.Thread | None = None

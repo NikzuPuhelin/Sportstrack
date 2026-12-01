@@ -1,6 +1,7 @@
-"""Where the backend keeps things, and the settings it reads from the environment.
+r"""Where the backend keeps things, and the settings it reads from the environment.
 
-Everything has a standard place under the XDG folders (``~/.config``, ``~/.local/share``, ``~/.cache``) and
+Everything has a standard place - under the XDG folders (``~/.config``, ``~/.local/share``, ``~/.cache``), on
+Windows under ``%APPDATA%\Sportstrack`` (settings) and ``%LOCALAPPDATA%\Sportstrack`` (data, ``Cache``) - and
 every place can be moved with an environment variable - which is how a service, a container or an
 installer says where things live:
 
@@ -27,6 +28,9 @@ The project was called ReplayMaster before 0.12.  So that an installation made t
 ``REPLAYMASTER_*`` variables are still read (a ``SPORTSTRACK_*`` one wins) and its ``replaymaster`` folders are
 still used while there is no ``sportstrack`` one; ``sportstrack doctor`` says what to rename.
 
+The Windows installation (the MSI) also brings model files of its own, read-only next to the program: they are
+looked for after the models folder (:func:`models_search_path`), and its sessions go to the Videos folder.
+
 Only the standard library is used here, so this works before anything else is installed.
 """
 
@@ -37,7 +41,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import system
+
+WINDOWS = system.IS_WINDOWS  # (a test may pretend)
 APP_DIR = "sportstrack"
+WINDOWS_APP_DIR = "Sportstrack"  # Windows names a program's folders the way the program is named
 PREFIX = "SPORTSTRACK_"
 # the project's name before 0.12: still read, never written
 LEGACY_APP_DIR = "replaymaster"
@@ -86,12 +94,22 @@ _STANDARD = {  # setting -> (XDG variable, its default under the home folder)
     "DATA_DIR": ("XDG_DATA_HOME", (".local", "share")),
     "CACHE_DIR": ("XDG_CACHE_HOME", (".cache",)),
 }
+_WINDOWS_STANDARD = {  # setting -> (Windows variable, its default under the home folder, below the program's folder)
+    "CONFIG_DIR": ("APPDATA", ("AppData", "Roaming"), ()),
+    "DATA_DIR": ("LOCALAPPDATA", ("AppData", "Local"), ()),
+    "CACHE_DIR": ("LOCALAPPDATA", ("AppData", "Local"), ("Cache",)),
+}
 
 
 def _standard(setting: str, environ: Mapping[str, str] | None = None) -> tuple[Path, Path]:
     """The standard folder of a setting and the one the old name used: ``(sportstrack, replaymaster)``."""
+    e = os.environ if environ is None else environ
+    if WINDOWS:
+        var, parts, below = _WINDOWS_STANDARD[setting]
+        base = Path(e[var]) if e.get(var) else Path.home().joinpath(*parts)
+        return base.joinpath(WINDOWS_APP_DIR, *below), base.joinpath(LEGACY_APP_DIR, *below)
     var, parts = _STANDARD[setting]
-    given = (os.environ if environ is None else environ).get(var)
+    given = e.get(var)
     base = Path(given) if given else Path.home().joinpath(*parts)
     return base / APP_DIR, base / LEGACY_APP_DIR
 
@@ -128,6 +146,30 @@ def models_dir(environ: Mapping[str, str] | None = None) -> Path:
     # Python environment is in it) while the models may still be in the old one
     new, old = _standard("DATA_DIR", environ)
     return _prefer(new / "models", old / "models")
+
+
+def bundled_models_dir() -> Path | None:
+    """The model files the Windows installation came with (read-only, next to the program), or ``None``."""
+    return system.bundle_path("models")
+
+
+def models_search_path(environ: Mapping[str, str] | None = None) -> list[Path]:
+    """Where model files are looked for, in order: the models folder (where downloads go), then the ones the
+    installation came with."""
+    found = [models_dir(environ)]
+    shipped = bundled_models_dir()
+    if shipped is not None and shipped not in found:
+        found.append(shipped)
+    return found
+
+
+def default_sessions_dir() -> Path:
+    """Where sessions go when nothing says otherwise: for the Windows installation the Videos folder (started from
+    the Start menu, its working folder is Program Files, which a user cannot write to), else ``out/live`` in the
+    working folder."""
+    if system.bundle_info() is not None:
+        return system.videos_folder() / WINDOWS_APP_DIR
+    return Path.cwd() / "out" / "live"
 
 
 def token_file(environ: Mapping[str, str] | None = None) -> Path:
