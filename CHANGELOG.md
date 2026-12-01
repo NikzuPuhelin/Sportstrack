@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.1
 
 - **A build kit for the Windows installer**: `packaging/windows/make_kit.py` packs every file the build needs into one
   zip (`Sportstrack-<version>-windows-installer-kit.zip`, under 1 MB; the same sources make the same zip), and

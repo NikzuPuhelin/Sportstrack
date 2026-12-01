@@ -29,11 +29,11 @@ below); delete those folders yourself if you want them gone.
 ### For administrators: silent installs
 
 ```powershell
-msiexec /i Sportstrack-0.13.0-x64.msi /qn                                  # the default features
-msiexec /i Sportstrack-0.13.0-x64.msi /qn ADDLOCAL=ALL                     # ... and the background service
-msiexec /i Sportstrack-0.13.0-x64.msi /qn INSTALLFOLDER="D:\Apps\Sportstrack" /l*v install.log
-msiexec /i Sportstrack-0.13.0-x64.msi /qn ADDLOCAL=Service                 # add the service later (REMOVE=Service: take it away)
-msiexec /x Sportstrack-0.13.0-x64.msi /qn                                  # remove
+msiexec /i Sportstrack-0.13.1-x64.msi /qn                                  # the default features
+msiexec /i Sportstrack-0.13.1-x64.msi /qn ADDLOCAL=ALL                     # ... and the background service
+msiexec /i Sportstrack-0.13.1-x64.msi /qn INSTALLFOLDER="D:\Apps\Sportstrack" /l*v install.log
+msiexec /i Sportstrack-0.13.1-x64.msi /qn ADDLOCAL=Service                 # add the service later (REMOVE=Service: take it away)
+msiexec /x Sportstrack-0.13.1-x64.msi /qn                                  # remove
 ```
 
 The features are `Main`, `Path` and `Service`. The package is a standard per-machine MSI with a fixed UpgradeCode, so it
@@ -155,7 +155,7 @@ secret before the build.
 
 CI builds the installer on every push to `main`, installs it on a Windows machine, uses it (the packages, a model on the
 CPU, `doctor`, a tracking run), adds the service and checks that it answers, removes everything, and keeps the `.msi` as an
-artifact; on a version tag (`v0.13.0`) it is attached to the release.
+artifact; on a version tag (`v0.13.1`) it is attached to the release.
 
 ## Licences
 
