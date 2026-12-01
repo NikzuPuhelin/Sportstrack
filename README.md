@@ -783,7 +783,8 @@ src/sportstrack/
                 (jersey colours), pack (clips, manifest, datasets), runner (a generator per clip, stitching), verify (did the
                 video follow the data?), preview, cli
 packaging/      install.sh (installer + uninstaller), uninstall.sh;  windows/ (the MSI: build_msi.py, wixgen.py, Sportstrack.wxs,
-                smoke-test.ps1);  Dockerfile, docker-compose.yml, Makefile (top level)
+                smoke-test.ps1; Build-Installer.cmd + build-installer.ps1, the one-click build; make_kit.py, the build
+                kit);  Dockerfile, docker-compose.yml, Makefile (top level)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
 ```

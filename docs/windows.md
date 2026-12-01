@@ -29,11 +29,11 @@ below); delete those folders yourself if you want them gone.
 ### For administrators: silent installs
 
 ```powershell
-msiexec /i Sportstrack-0.13.0-x64.msi /qn                                  # the default features
-msiexec /i Sportstrack-0.13.0-x64.msi /qn ADDLOCAL=ALL                     # ... and the background service
-msiexec /i Sportstrack-0.13.0-x64.msi /qn INSTALLFOLDER="D:\Apps\Sportstrack" /l*v install.log
-msiexec /i Sportstrack-0.13.0-x64.msi /qn ADDLOCAL=Service                 # add the service later (REMOVE=Service: take it away)
-msiexec /x Sportstrack-0.13.0-x64.msi /qn                                  # remove
+msiexec /i Sportstrack-0.13.1-x64.msi /qn                                  # the default features
+msiexec /i Sportstrack-0.13.1-x64.msi /qn ADDLOCAL=ALL                     # ... and the background service
+msiexec /i Sportstrack-0.13.1-x64.msi /qn INSTALLFOLDER="D:\Apps\Sportstrack" /l*v install.log
+msiexec /i Sportstrack-0.13.1-x64.msi /qn ADDLOCAL=Service                 # add the service later (REMOVE=Service: take it away)
+msiexec /x Sportstrack-0.13.1-x64.msi /qn                                  # remove
 ```
 
 The features are `Main`, `Path` and `Service`. The package is a standard per-machine MSI with a fixed UpgradeCode, so it
@@ -108,12 +108,28 @@ sportstrack gpu --install           # the PyTorch build with kernels for this GP
 
 ## Building the installer yourself
 
-On 64-bit Windows with:
+**With a double-click.** On 64-bit Windows 10 (1809 or later) or 11, run `packaging\windows\Build-Installer.cmd` (in the
+build kit: `Build-Installer.cmd` at its top). It checks what the build needs and offers to install what is missing with
+winget - Python 3.13 (64-bit, python.org's), the .NET 8 SDK, the Visual C++ Redistributable - puts WiX Toolset 5.0.2 and
+its extensions into the build folder (not into your own tools) and builds `dist\Sportstrack-<version>-x64.msi`. Options:
+`-NoModels`, `-Yes` (install what is missing without asking), `-Test` (then install the new installer, check it, add the
+service and remove everything again; as administrator). From a long folder with Windows' long paths off, the build
+works in `C:\sportstrack-build`: the packages' deepest files lie some 160 characters below the work folder, and Windows
+stops at 260.
 
-* [Python 3.13](https://www.python.org/downloads/windows/) from python.org (the installer contains exactly the Python that
-  builds it);
-* Visual Studio 2022 or its Build Tools with *Desktop development with C++* (for the Visual C++ runtime that goes in);
-* the .NET 8 SDK and WiX Toolset 5:
+**The build kit.** `python packaging/windows/make_kit.py` packs every file the build needs - the program's sources and
+metadata, the installer's sources, art and scripts, this guide - into `dist/Sportstrack-<version>-windows-installer-kit.zip`
+(under 1 MB), with `Build-Installer.cmd` and a `README.txt` at its top: everything a Windows computer without a checkout
+needs. The build downloads the packages and the model files itself. The same sources make the same zip (its entries are
+dated from `SOURCE_DATE_EPOCH` or the last commit).
+
+**By hand**, with:
+
+* [Python 3.13](https://www.python.org/downloads/windows/), 64-bit, from python.org (the installer contains exactly the
+  Python that builds it);
+* the Visual C++ runtime that goes in: Visual Studio 2022 or its Build Tools with *Desktop development with C++*, or else
+  the Visual C++ Redistributable (x64), whose DLLs are then taken from System32;
+* a .NET SDK (6 or newer) and WiX Toolset **5.0.2** - that version: the build checks it and asks for its extensions by it:
 
 ```powershell
 dotnet tool install --global wix --version 5.0.2
@@ -139,7 +155,7 @@ secret before the build.
 
 CI builds the installer on every push to `main`, installs it on a Windows machine, uses it (the packages, a model on the
 CPU, `doctor`, a tracking run), adds the service and checks that it answers, removes everything, and keeps the `.msi` as an
-artifact; on a version tag (`v0.13.0`) it is attached to the release.
+artifact; on a version tag (`v0.13.1`) it is attached to the release.
 
 ## Licences
 
@@ -155,8 +171,11 @@ first, the service's folders and settings, its status from Windows' service mana
 installer's build - the WiX source of a real payload (11 743 files: every one a component, unique identifiers within
 Windows Installer's limits), each build step on stand-ins, and that the product's source agrees with the program (its
 shortcuts and service run commands that exist). The payload itself was assembled with Windows wheels (`--cross`): 50
-packages for Python 3.13, PyTorch 2.15 for the CPU.
+packages for Python 3.13, PyTorch 2.15 for the CPU. The build kit: unpacked into an empty folder, its sources built the
+same wheel as the checkout (every file identical) and assembled the payload with the model files (`--cross`); its
+deepest path is 151 characters below the payload folder.
 
 **Not checked here**: anything on Windows itself - the installer was not built (WiX runs on Windows) or installed, the
-DirectShow and service code did not run on Windows, no camera was opened through DirectShow. CI does all of that on a
+DirectShow and service code did not run on Windows, no camera was opened through DirectShow, and the one-click build
+(`build-installer.ps1`, `Build-Installer.cmd`) was reviewed and its rules tested, but not run. CI does all of that on a
 Windows machine (the `windows` and `msi` jobs); until it has passed there, treat the installer as untested.
