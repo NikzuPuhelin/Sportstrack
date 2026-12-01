@@ -7,6 +7,10 @@ v5 on the PATH::
     wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
     python packaging\\windows\\build_msi.py                 # -> dist\\Sportstrack-<version>-x64.msi
 
+Or double-click ``Build-Installer.cmd`` (``build-installer.ps1``): it installs what is missing - Python, a .NET SDK,
+its own WiX Toolset, the Visual C++ runtime - and runs this.  ``make_kit.py`` packs every file the build needs into
+one .zip for a Windows computer.
+
 What goes in (the *payload*, assembled under ``build\\windows\\payload``):
 
 * ``python\\`` - the official embeddable Python of exactly the version that runs this script (its Authenticode
@@ -48,6 +52,8 @@ sys.path.insert(0, str(HERE))
 import wixgen  # noqa: E402
 
 PYTHON_URL = "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip"
+# The WiX Toolset the sources are written for: CI and build-installer.ps1 install this one.
+WIX_VERSION = "5.0.2"
 EXTRA_PACKAGES = (
     "lap>=0.5.12",
 )  # Ultralytics' tracker would pip-install it at run time; a bundle has no pip
@@ -300,13 +306,52 @@ def find_vc_redist() -> Path | None:
         capture_output=True, text=True, check=False,
     )  # fmt: skip
     root = reply.stdout.strip()
-    if not root:
+    return newest_redist(Path(root, "VC", "Redist", "MSVC")) if root else None
+
+
+def newest_redist(msvc: Path) -> Path | None:
+    """The ``x64`` folder of the newest redistributable version under ``msvc`` that has the C++ runtime (folders
+    named like versions first: Visual Studio keeps others there too, such as ``v143``)."""
+    candidates = [
+        x64 for x64 in msvc.glob("*/x64") if any(x64.glob("Microsoft.VC14*.CRT/msvcp140.dll"))
+    ]
+    if not candidates:
         return None
-    versions = sorted(
-        Path(root, "VC", "Redist", "MSVC").glob("*/x64"),
-        key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)] or [0],
+    return max(
+        candidates,
+        key=lambda x64: (
+            re.fullmatch(r"\d+(\.\d+)+", x64.parent.name) is not None,
+            [int(n) for n in re.findall(r"\d+", x64.parent.name)],
+        ),
     )
-    return versions[-1] if versions else None
+
+
+# The runtime's DLLs as the Visual C++ Redistributable installs them into System32 (the same files as Visual Studio's
+# redistributable folder): taken from there when Visual Studio is not on the build machine.
+SYSTEM_VC_RUNTIME = (
+    "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
+    "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll", "vcomp140.dll",
+)  # fmt: skip
+
+
+def system_vc_runtime() -> Path | None:
+    """System32, when the Visual C++ Redistributable (x64) is installed there."""
+    system32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
+    return system32 if (system32 / "msvcp140.dll").is_file() else None
+
+
+def copy_system_vc_runtime(system32: Path, python_dir: Path) -> list[str]:
+    """The runtime's DLLs from System32 next to ``python.exe``."""
+    copied = []
+    for name in SYSTEM_VC_RUNTIME:
+        if (system32 / name).is_file():
+            shutil.copy2(system32 / name, python_dir / name)
+            copied.append(name)
+    if "msvcp140.dll" not in copied:
+        raise SystemExit(
+            f"no msvcp140.dll in {system32}: install the Visual C++ Redistributable (x64)"
+        )
+    return copied
 
 
 def copy_vc_runtime(redist: Path, python_dir: Path) -> list[str]:
@@ -448,16 +493,35 @@ def build_wheel(work: Path) -> Path:
     return wheel
 
 
-def wix_build(work: Path, payload: Path, service: Path, out: Path, version: str) -> None:
+WIX_INSTALL = (
+    f"dotnet tool install --global wix --version {WIX_VERSION} && "
+    f"wix extension add -g WixToolset.UI.wixext/{WIX_VERSION} WixToolset.Util.wixext/{WIX_VERSION}"
+)
+
+
+def find_wix() -> str:
+    """The ``wix`` on the PATH, which must be WiX Toolset ``WIX_VERSION`` (another major version reads these sources
+    differently, and WiX 6 also asks for its maintenance-fee EULA)."""
     wix = shutil.which("wix")
     if not wix:
+        raise SystemExit(f"WiX Toolset is not on the PATH: {WIX_INSTALL}")
+    reply = subprocess.run([wix, "--version"], capture_output=True, text=True, check=False)
+    found = reply.stdout.strip()
+    if found.split("+")[0] != WIX_VERSION:
         raise SystemExit(
-            "WiX Toolset is not on the PATH: dotnet tool install --global wix --version 5.0.2 && "
-            "wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2"
+            f"WiX Toolset {WIX_VERSION} is needed, the PATH has {found or wix}: {WIX_INSTALL} "
+            "(or run packaging\\windows\\build-installer.ps1, which keeps its own copy)"
         )
+    return wix
+
+
+def wix_build(work: Path, payload: Path, service: Path, out: Path, version: str) -> None:
+    wix = find_wix()
     out.parent.mkdir(parents=True, exist_ok=True)
+    # the extensions by version: without one, wix takes the newest in its cache, even one of another WiX
     run([
-        wix, "build", "-arch", "x64", "-ext", "WixToolset.UI.wixext", "-ext", "WixToolset.Util.wixext",
+        wix, "build", "-arch", "x64",
+        "-ext", f"WixToolset.UI.wixext/{WIX_VERSION}", "-ext", f"WixToolset.Util.wixext/{WIX_VERSION}",
         "-d", f"Version={msi_version(version)}", "-d", f"DisplayVersion={version}",
         "-d", f"PayloadDir={payload}", "-d", f"ServiceDir={service}", "-d", f"AssetsDir={HERE}",
         "-d", f"StaticDir={REPO / 'src' / 'sportstrack' / 'gui' / 'static'}",
@@ -485,6 +549,8 @@ def build(args: argparse.Namespace) -> Path | None:
         raise SystemExit("build on 64-bit Windows (or check a payload elsewhere with --cross)")
     if not args.cross and sys.implementation.name != "cpython":
         raise SystemExit("build with CPython: the installer contains the Python that builds it")
+    if not args.cross and sys.maxsize <= 2**32:
+        raise SystemExit("build with 64-bit Python: its packages go into a 64-bit installer")
     work = Path(args.work).resolve()
     payload, service = work / "payload", work / "service"
     shutil.rmtree(payload, ignore_errors=True)
@@ -514,11 +580,16 @@ def build(args: argparse.Namespace) -> Path | None:
         say("  left out")
     else:
         redist = Path(args.vcredist) if args.vcredist else find_vc_redist()
-        if redist is None:
+        if redist is not None:
+            say(f"  {', '.join(copy_vc_runtime(redist, python_dir))} (from {redist})")
+        elif (system32 := system_vc_runtime()) is not None:
+            copied = copy_system_vc_runtime(system32, python_dir)
+            say(f"  {', '.join(copied)} (the Visual C++ Redistributable installed in {system32})")
+        else:
             raise SystemExit(
-                "no Visual C++ redistributable found: install Visual Studio Build Tools or give --vcredist"
+                "no Visual C++ runtime to bundle: install the Visual C++ Redistributable (x64) or Visual Studio Build "
+                "Tools, give --vcredist, or leave it out with --no-vcredist"
             )
-        say(f"  {', '.join(copy_vc_runtime(redist, python_dir))} (from {redist})")
 
     say("4. Model files")
     if args.no_models:

@@ -6,7 +6,7 @@ PIP    := $(VENV)/bin/python -m pip
 BIN    := $(VENV)/bin
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-dev venv test lint format check build docker docker-up docker-down doctor serve clean
+.PHONY: help install install-dev venv test lint format check build windows-kit docker docker-up docker-down doctor serve clean
 
 help:  ## this list
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  %-12s %s\n", $$1, $$2}'
@@ -38,6 +38,9 @@ check: lint test  ## lint and test
 build:  ## build the wheel and the source archive into ./dist
 	$(PIP) install --quiet build
 	$(BIN)/python -m build
+
+windows-kit:  ## the Windows installer's build kit: dist/Sportstrack-<version>-windows-installer-kit.zip
+	$(PYTHON) packaging/windows/make_kit.py
 
 docker:  ## build the container image (CPU PyTorch, models included)
 	docker compose build

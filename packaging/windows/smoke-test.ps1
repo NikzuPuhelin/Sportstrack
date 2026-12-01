@@ -4,7 +4,7 @@
   Every step must succeed; the installer's logs (install.log, service.log, uninstall.log) stay for a failed run.
 #>
 $ErrorActionPreference = "Stop"
-$msi = (Get-ChildItem -Path dist -Filter "Sportstrack-*-x64.msi" | Select-Object -First 1).FullName
+$msi = (Get-ChildItem -Path dist -Filter "Sportstrack-*-x64.msi" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
 if (-not $msi) { throw "no dist\Sportstrack-*-x64.msi: run build_msi.py first" }
 $root = Join-Path $env:ProgramFiles "Sportstrack"
 $cmd = Join-Path $root "bin\sportstrack.cmd"
@@ -40,7 +40,8 @@ $model = Join-Path $root "models\yolov8s.pt"
 Assert-Ok "a detection model runs on the CPU"
 & $cmd doctor; Assert-Ok "sportstrack doctor"
 & $cmd models list; Assert-Ok "sportstrack models list"
-$demo = Join-Path $env:RUNNER_TEMP "sportstrack-demo"
+$temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+$demo = Join-Path $temp "sportstrack-demo"
 & $cmd demo --frames 40 --out $demo; Assert-Ok "sportstrack demo"
 if (-not (Get-ChildItem -Path $demo -Recurse -File | Select-Object -First 1)) { throw "the demo wrote nothing" }
 

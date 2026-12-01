@@ -4,9 +4,13 @@ Windows: see .github/workflows/ci.yml.)"""
 
 import json
 import re
+import shutil
+import subprocess
 import sys
+import time
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -16,6 +20,7 @@ WINDOWS = ROOT / "packaging" / "windows"
 sys.path.insert(0, str(WINDOWS))
 
 import build_msi  # noqa: E402
+import make_kit  # noqa: E402
 import wixgen  # noqa: E402
 
 NS = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
@@ -238,6 +243,100 @@ def test_the_cpp_runtime_goes_next_to_python(tmp_path):
         build_msi.copy_vc_runtime(tmp_path / "python", tmp_path / "nowhere")
 
 
+def test_without_visual_studio_the_cpp_runtime_comes_from_system32(tmp_path, monkeypatch):
+    system32 = tmp_path / "Windows" / "System32"
+    system32.mkdir(parents=True)
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "Windows"))
+    assert build_msi.system_vc_runtime() is None  # (no Redistributable installed)
+    for name in ("vcruntime140.dll", "vcruntime140_1.dll", "kernel32.dll"):
+        (system32 / name).write_bytes(b"MZ")
+    python = tmp_path / "python"
+    python.mkdir()
+    with pytest.raises(SystemExit, match="msvcp140"):
+        build_msi.copy_system_vc_runtime(system32, python)
+    (system32 / "msvcp140.dll").write_bytes(b"MZ")
+    assert build_msi.system_vc_runtime() == system32
+    assert build_msi.copy_system_vc_runtime(system32, python) == [
+        "msvcp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    ]
+    assert not (python / "kernel32.dll").exists()  # only the runtime's own DLLs
+
+
+def test_the_newest_redistributable_version_with_the_runtime_is_chosen(tmp_path):
+    msvc = tmp_path / "MSVC"
+    assert build_msi.newest_redist(msvc) is None
+    for version in (
+        "14.38.33130",
+        "14.40.33807",
+        "v143",
+    ):  # ("v143": more digits, but not a version)
+        crt = msvc / version / "x64" / "Microsoft.VC143.CRT"
+        crt.mkdir(parents=True)
+        (crt / "msvcp140.dll").write_bytes(b"MZ")
+    (msvc / "14.50.1" / "x64" / "Microsoft.VC143.OpenMP").mkdir(
+        parents=True
+    )  # (no C++ runtime in it)
+    assert build_msi.newest_redist(msvc) == msvc / "14.40.33807" / "x64"
+    for version in ("14.38.33130", "14.40.33807"):
+        shutil.rmtree(msvc / version)
+    assert build_msi.newest_redist(msvc) == msvc / "v143" / "x64"  # (rather than nothing)
+
+
+def test_the_build_takes_wix_of_the_version_its_sources_are_written_for(monkeypatch, tmp_path):
+    monkeypatch.setattr(build_msi.shutil, "which", lambda name: None)
+    with pytest.raises(SystemExit, match="not on the PATH"):
+        build_msi.find_wix()
+    monkeypatch.setattr(build_msi.shutil, "which", lambda name: "C:/tools/wix.exe")
+    for found in ("6.0.1+3bb7d1b", "5.0.20", ""):
+        monkeypatch.setattr(
+            build_msi.subprocess,
+            "run",
+            lambda cmd, found=found, **kw: subprocess.CompletedProcess(cmd, 0, found + "\n", ""),
+        )
+        with pytest.raises(
+            SystemExit, match=re.escape(f"WiX Toolset {build_msi.WIX_VERSION} is needed")
+        ):
+            build_msi.find_wix()
+    monkeypatch.setattr(
+        build_msi.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 0, f"{build_msi.WIX_VERSION}+aa65968c\n", ""
+        ),
+    )
+    assert build_msi.find_wix() == "C:/tools/wix.exe"
+    # the extensions are named with that version too: wix would take the newest in its cache, even another WiX's
+    commands = []
+    monkeypatch.setattr(build_msi, "run", lambda cmd, **kw: commands.append([str(c) for c in cmd]))
+    build_msi.wix_build(
+        tmp_path, tmp_path / "payload", tmp_path / "service", tmp_path / "out" / "x.msi", "0.13.0"
+    )
+    (command,) = commands
+    extensions = [command[i + 1] for i, arg in enumerate(command) if arg == "-ext"]
+    assert extensions == [
+        f"WixToolset.{name}.wixext/{build_msi.WIX_VERSION}" for name in ("UI", "Util")
+    ]
+
+
+def test_the_wix_version_is_the_same_in_the_build_the_kit_and_ci():
+    script = (WINDOWS / "build-installer.ps1").read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert re.search(r'^\$WixVersion = "([^"]+)"', script, re.M).group(1) == build_msi.WIX_VERSION
+    assert set(re.findall(r"wix(?:ext)?(?: --version |/)(\d+\.\d+\.\d+)", ci)) == {
+        build_msi.WIX_VERSION
+    }
+
+
+def test_a_32_bit_python_cannot_build_the_installer(monkeypatch):
+    monkeypatch.setattr(build_msi.sys, "platform", "win32")
+    monkeypatch.setattr(build_msi.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(build_msi.sys, "maxsize", 2**31 - 1)
+    with pytest.raises(SystemExit, match="64-bit Python"):
+        build_msi.build(build_msi.parse_args(["--no-models"]))
+
+
 def test_a_cross_check_needs_to_be_told_the_python():
     with pytest.raises(SystemExit):
         build_msi.parse_args(["--cross"])
@@ -310,3 +409,104 @@ def test_the_shortcuts_and_the_service_run_commands_that_exist(product):
     assert product.find(".//w:ServiceInstall", NS).get("Account") == "NT AUTHORITY\\LocalService"
     launcher = build_msi.LAUNCHER
     assert "-I -X utf8 -m sportstrack %*" in launcher
+
+
+# ------------------------------------------------------------------------------- the build kit and its scripts
+
+SCRIPTS = sorted(WINDOWS.glob("*.ps1")) + sorted(WINDOWS.glob("*.cmd"))
+
+
+def test_the_windows_scripts_are_what_windows_powershell_and_cmd_read_correctly():
+    assert {p.name for p in SCRIPTS} >= {
+        "build-installer.ps1",
+        "smoke-test.ps1",
+        "Build-Installer.cmd",
+    }
+    for script in SCRIPTS:
+        # Windows PowerShell 5.1 reads a script without a byte-order mark in the ANSI code page: ASCII only
+        text = script.read_bytes().decode("ascii")
+        if (
+            script.suffix == ".cmd"
+        ):  # cmd.exe misreads labels and blocks of a file with bare LF line endings
+            assert "\n" not in text.replace("\r\n", ""), f"{script.name}: CRLF line endings"
+            continue
+        # "...$name: ..." does not parse ($name: reads as a drive or scope): it needs $($name) or ${name}
+        for string in re.findall(r'"(?:[^"`]|`.)*"', text):
+            bad = re.findall(r"\$(?!(?:env|script|global|local|private|using):)\w+:", string)
+            assert not bad, f"{script.name}: {bad} in {string}"
+
+
+def test_the_one_click_build_passes_only_options_the_build_has():
+    script = (WINDOWS / "build-installer.ps1").read_text()
+    assert re.search(r"param\(\[switch\] \$NoModels, \[switch\] \$Test, \[switch\] \$Yes\)", script)
+    options = re.findall(r'"(--[a-z-]+)"', script)
+    assert options == ["--work", "--no-models"]
+    args = build_msi.parse_args(["--work", "C:/sportstrack-build", "--no-models"])
+    assert args.work == "C:/sportstrack-build" and args.no_models
+    command = (WINDOWS / "Build-Installer.cmd").read_text()
+    assert '-File "%~dp0build-installer.ps1" %*' in command and "exit /b %code%" in command
+
+
+def git_checkout():
+    if shutil.which("git") is None or not (ROOT / ".git").exists():
+        pytest.skip("the kit is made from a git checkout")
+
+
+def test_the_kit_holds_what_the_build_reads_under_one_folder(tmp_path):
+    git_checkout()
+    path = make_kit.make_kit(tmp_path)
+    version = build_msi.project_version()
+    top = f"Sportstrack-{version}-windows-installer-kit"
+    assert path == tmp_path / f"{top}.zip"
+    with zipfile.ZipFile(path) as zf:
+        assert zf.testzip() is None
+        files = {info.filename.removeprefix(top + "/"): zf.read(info) for info in zf.infolist()}
+        assert all(info.filename.startswith(top + "/") for info in zf.infolist())
+    assert set(make_kit.REQUIRED) <= set(files)
+    tracked = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "src", "packaging/windows"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert {name for name in tracked if (ROOT / name).is_file()} <= set(files)
+    assert not [
+        name
+        for name in files
+        if name.startswith(("tests/", ".github/", "configs/")) or name == "Dockerfile"
+    ]
+    for name, data in files.items():
+        if name.endswith((".cmd", ".ps1")) or name == "README.txt":
+            assert b"\n" not in data.replace(b"\r\n", b""), f"{name}: Windows line endings"
+            data.decode("ascii")
+        elif (ROOT / name).is_file():
+            assert data == (ROOT / name).read_bytes(), (
+                name
+            )  # everything else exactly as checked out
+    top_command = files["Build-Installer.cmd"].decode()
+    assert '-File "%~dp0packaging\\windows\\build-installer.ps1" %*' in top_command
+    readme = files["README.txt"].decode()
+    assert f"Sportstrack-{version}-x64.msi" in readme
+    assert all(option in readme for option in ("-NoModels", "-Yes", "-Test", "Unblock"))
+
+
+def test_the_same_sources_give_the_same_kit(tmp_path, monkeypatch):
+    git_checkout()
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1767225600")  # 2026-01-01
+    first = make_kit.make_kit(tmp_path / "first").read_bytes()
+    second = make_kit.make_kit(tmp_path / "second").read_bytes()
+    assert first == second
+    with zipfile.ZipFile(
+        tmp_path / "first" / f"Sportstrack-{build_msi.project_version()}-windows-installer-kit.zip"
+    ) as zf:
+        names = [info.filename for info in zf.infolist()]
+        assert names == sorted(names)
+        assert {info.date_time for info in zf.infolist()} == {time.gmtime(1767225600)[:6]}
+
+
+def test_a_kit_without_what_the_build_needs_is_not_made(tmp_path, monkeypatch):
+    git_checkout()
+    monkeypatch.setattr(make_kit, "INCLUDE", ("pyproject.toml", "README.md", "src"))
+    with pytest.raises(SystemExit, match=re.escape("packaging/windows/build_msi.py")):
+        make_kit.make_kit(tmp_path)
+    assert not list(tmp_path.iterdir())

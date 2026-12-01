@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **A build kit for the Windows installer**: `packaging/windows/make_kit.py` packs every file the build needs into one
+  zip (`Sportstrack-<version>-windows-installer-kit.zip`, under 1 MB; the same sources make the same zip), and
+  `Build-Installer.cmd` (`build-installer.ps1`) builds the installer with a double-click: what is missing - Python 3.13,
+  a .NET SDK, the Visual C++ runtime - is installed with winget after asking, WiX Toolset goes into the build folder,
+  and from a long folder the build works in a short one (Windows' 260-character paths). Options `-NoModels`, `-Yes`,
+  `-Test`. Guide: `docs/windows.md`.
+- The installer's build: WiX Toolset must be 5.0.2, and its extensions are asked for by that version (WiX takes the
+  newest extension in its cache otherwise, even one of another WiX); without Visual Studio the Visual C++ runtime comes
+  from the Redistributable in System32; of Visual Studio's redistributables the newest *version* folder with the runtime
+  is taken (not, say, `v143`); a 32-bit Python is refused. The smoke test takes the newest `.msi` and runs outside CI too.
+
 ## 0.13.0
 
 Sportstrack runs natively on **Windows**, and comes as a Windows installer that contains everything. Guide:
