@@ -28,8 +28,9 @@ tracking.jsonl ─► scene ─► view ─► control videos ─► your model 
 > check each against the model card you use. Details in [what was verified](#what-was-verified-here-and-what-was-not).
 >
 > **Making the clips yourself.** `sportstrack aivideo run PACK --engine local` runs a video model on an NVIDIA GPU of this
-> machine, fitted to its memory (AnimateDiff + ControlNet, Wan 2.1 VACE), and `--engine comfyui` runs a workflow on a ComfyUI
-> server: [NVIDIA GPUs](gpu.md). That bridge is built and tested but has not been run on a GPU either.
+> machine, fitted to its memory (AnimateDiff + ControlNet, Wan 2.1 VACE, and **LTX-2.5** steered by the tracking: the pose
+> skeletons, the measured movement of every player and the ball, the tracking quality), and `--engine comfyui` runs a
+> workflow on a ComfyUI server: [NVIDIA GPUs](gpu.md). That bridge is built and tested but has not been run on a GPU either.
 
 ## Try it in two minutes (no footage, no GPU, no model)
 
@@ -105,6 +106,7 @@ codec. The H.264 files carry a metadata comment saying that they are synthetic.
 | `topdown.mp4` | the tactical map from above | 3D | tactics and overlays |
 | `trajectories.json` | point tracks (pixels and 0..1, per frame, with a visibility flag) of the ball and the main players | any | trajectory-conditioned models (convert to the model's own format) |
 | `skeletons.json` | the tracking itself in this clip's frames and pixels: 17 joints, box, team, id per person | any | the verifier; your own conditioning code |
+| `motion.json` | the **movement parameters** measured from the YOLO pose tracks: per player the speed in body heights per second, direction, gait (standing ... sprinting), whether they speed up or slow down, how complete the skeleton is; the ball's speed and direction; and the sentences written from them, with what the camera does | any | the prompt of LTX-2.5 (and `{movement}` for any generator) |
 | `prompt.txt` `negative.txt` `caption.json` | the prompt written from the measured facts (shot size, how many players, which jerseys, how they move, whether the ball is in view); `caption.json` holds the facts | any | every model |
 | `first_frame.png` `reference/` `source.mp4` | from the real footage: the first picture, one crop per main player, the real clip | `--video` | image-to-video, reference images, training |
 
@@ -191,6 +193,8 @@ Three ways to make the clips, all followed by the same chaining and stitching:
 
 * `--engine local` - a model of `diffusers` on this machine's NVIDIA GPU, planned to fit the card's memory, with a step-down on
   out-of-memory (`sportstrack aivideo plan` shows the plan; `pack --for-gpu` makes clips the card can generate);
+  `--family ltx-2.5` is LTX-2.5 with the skeletons as its reference video and the measured movement in its prompt
+  ([LTX-2.5, driven by the tracking](gpu.md#ltx-25-driven-by-the-tracking));
 * `--engine comfyui --workflow wf.json` - your own ComfyUI workflow, filled in per clip;
 * `--cmd '...'` - a command of your own, below.
 
@@ -205,8 +209,12 @@ anything; the placeholders are filled in afterwards:
 | `{pose}` `{depth}` `{boxes}` `{proxy}` `{trail}` `{topdown}` | the control videos of the clip (a command that asks for one the pack lacks is refused before anything runs) |
 | `{prompt}` `{prompt_file}` `{negative}` `{negative_file}` `{caption}` | the text, or the file it is in |
 | `{first_frame}` | the first frame of the real footage for clip 0; for the next clips **the last frame of the previous result**, so the clips are chained |
+| `{first_frame_index}` `{overlap}` | the frame of the clip that `{first_frame}` shows - 0 for the footage's, `overlap - 1` for a chained one (a model that can put an image on any frame should put it there) - and how many frames the clip shares with the one before |
+| `{movement}` | the movement the tracking measured, as sentences: the players' speed, direction and gait, the ball, what the camera does (from `motion.json`; may be empty) - put it after the prompt |
+| `{strength}` | how strictly a controlled model should follow the skeletons: 0.7 for a poorly tracked clip up to 1.0 for a complete one (from `{suitability}`, the clip's tracking quality 0..1) |
 | `{seed}` `{frames}` `{fps}` `{width}` `{height}` `{index}` | numbers of the clip |
-| `{trajectories}` `{source}` `{clip_dir}` | files of the clip |
+| `{trajectories}` `{skeletons}` `{motion}` `{source}` `{clip_dir}` | files of the clip |
+| `{view}` | the pack's view (`source`, `follow`, `orbit:30` ...) |
 | `{out}` | where the command must write the clip |
 
 It must write a video of the clip's frame count and size (a different size is scaled; a different length is used as
@@ -366,7 +374,7 @@ my_pack/
   README.md  RECIPE.md  manifest.json        what is here, how to use it with the model, everything in one file
   clips/clip_000/
     pose.mp4  depth.mp4  boxes.mp4  proxy.mp4  trail.mp4  topdown.mp4     (the ones asked for and possible)
-    trajectories.json  skeletons.json  prompt.txt  negative.txt  caption.json  clip.json
+    trajectories.json  skeletons.json  motion.json  prompt.txt  negative.txt  caption.json  clip.json
     first_frame.png  reference/player_*.png  source.mp4                    (with --video)
   dataset/                                   (with --dataset)
   generated/  gen_000.mp4  gen_000.log  last_000.png  run.json            (after `run`)

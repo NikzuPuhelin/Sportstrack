@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.12.0
+
+An AI video generator inside the software: **LTX-2.5** (Lightricks), steered by the YOLO tracking - the players' pose skeletons
+are the motion it follows, and the movement measured from the tracks is in its prompt. Guide: *LTX-2.5, driven by the tracking*
+in `docs/gpu.md`.
+
+- **`aivideo run --engine local --family ltx-2.5`** (`--family auto` prefers it when the machine can hold it): the distilled
+  LTX-2.5 (`Lightricks/LTX-2.5-Diffusers` through the `LTX2InContextPipeline` of `diffusers` 0.43) with Lightricks' Union
+  Control IC-LoRA fused in. The clip's `pose.mp4` is the reference video (at the reduced size the LoRA's metadata names); the
+  footage's first frame - and for the next clips the previous clip's last frame - is a frame condition placed on the frame it
+  shows (with overlapping clips that is frame 9 of the next clip, not frame 0); 8 steps on the distilled schedule with every
+  guidance off; each prompt encoded once, with the text encoder kept apart. `--model-repo` and `--control-lora` choose other
+  weights; gated weights are explained (accept the licence, log in).
+- **Movement parameters** (`sportstrack.aivideo.motion`, `motion.json` in every pack): from each clip's YOLO pose tracks, per
+  player the speed in body heights per second (the same number near and far), direction, gait, whether they speed up or slow
+  down and how complete the skeleton is; the ball's speed and direction; the sentences written from them (players who move
+  alike together, the others one by one, the fastest on their own, then the ball) and what the virtual camera does. LTX-2.5's
+  prompt is the pack's followed by these sentences, and how well the clip was tracked (its suitability) sets how strictly the
+  skeletons are followed (0.7 to 1.0; `--conditioning-scale` overrides).
+- The same tracking for **every generator**: new placeholders for `--cmd` and ComfyUI workflows - `{movement}` (the sentences),
+  `{strength}`, `{first_frame_index}` (the frame a chained first frame belongs on) - and for `--cmd` also `{overlap}`,
+  `{skeletons}`, `{motion}`, `{suitability}`, `{view}`. On a smaller machine LTX-2.5 runs this way in ComfyUI with quantised
+  weights.
+- An `ltx-2.5` pack profile: 24 fps, clips of 8n+1 frames (121 = 5 s), sizes in multiples of 64 (1024x576, 1216x704,
+  768x512), and an overlap of 10 frames, which puts the chained frame exactly on a frame LTX can be conditioned on.
+- The planner checks the **main memory for every plan**: every model is loaded into it in 16 bits before it reaches the card,
+  so a plan that keeps the weights on the GPU needs it too (Wan 1.3B about 18 GB, Wan 14B about 48 GB, LTX-2.5 about 72 GB).
+  A refusal names the card and the memory that is short; `run` takes `--ram-gb` like `plan`, for a machine whose swap file
+  makes up the difference.
+- **Verified**: the movement analysis on synthetic tracks (speeds, directions, gaits, trends, the ball, the sentences); the
+  LTX-2.5 adapter with a stand-in pipeline (loading, the LoRA fused, the reference size from its metadata, the text encoder
+  kept apart, first and chained frames, the strength from the tracking quality, older `diffusers`); its arguments, condition
+  fields, distilled schedule, image CRF rule and frame-index mapping against the `diffusers` 0.43 source; real packs through
+  the engine, `--cmd` and a ComfyUI workflow (fake server). **Not verified: LTX-2.5 itself** - its weights were not downloaded
+  and nothing ran on a GPU; the model card and LTX's documentation could not be read from here (repository and file names come
+  from the `diffusers` source and search results), the memory figures are estimates, and how well the IC-LoRA follows these
+  skeletons is unknown.
+
 ## 0.11.0
 
 A bridge from a pack to video models on **every NVIDIA GPU**: it finds the GPUs, picks the PyTorch build that has kernels
