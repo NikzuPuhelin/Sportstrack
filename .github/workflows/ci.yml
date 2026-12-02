@@ -150,7 +150,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Sportstrack-windows-x64-msi
-          path: dist/*.msi
+          path: |
+            dist/*.msi
+            dist/Sportstrack-Server-*.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -167,4 +169,4 @@ jobs:
         run: |
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE) { gh release create $env:TAG --title "Sportstrack $env:TAG" --generate-notes }
-          gh release upload $env:TAG (Get-ChildItem dist/*.msi).FullName --clobber
+          gh release upload $env:TAG (Get-ChildItem dist/*.msi, dist/Sportstrack-Server-*.zip).FullName --clobber

@@ -49,6 +49,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+import server_bundle  # noqa: E402
 import wixgen  # noqa: E402
 
 PYTHON_URL = "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip"
@@ -627,6 +628,10 @@ def build(args: argparse.Namespace) -> Path | None:
     if args.sign:
         sign(out, args.timestamp_url)
     say(f"built {out} ({out.stat().st_size / 2**20:.0f} MB, SHA-256 {sha256_of(out)})")
+
+    say("8. The Windows Server bundle")
+    server = server_bundle.bundle(out)
+    say(f"  {server} (the .msi and the one-click server installer: Install-SportstrackServer.cmd)")
     return out
 
 

@@ -3,6 +3,7 @@ source agrees with the build, the program and its command line.  (The MSI itself
 Windows: see .github/workflows/ci.yml.)"""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ sys.path.insert(0, str(WINDOWS))
 
 import build_msi  # noqa: E402
 import make_kit  # noqa: E402
+import server_bundle  # noqa: E402
 import wixgen  # noqa: E402
 
 NS = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
@@ -510,3 +512,168 @@ def test_a_kit_without_what_the_build_needs_is_not_made(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match=re.escape("packaging/windows/build_msi.py")):
         make_kit.make_kit(tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+# ------------------------------------------------------------------------------- the Windows Server installer
+
+SERVER = WINDOWS / "Install-SportstrackServer.ps1"
+
+
+def server_script() -> str:
+    return SERVER.read_text(encoding="ascii")
+
+
+def ps_value(script: str, name: str) -> str:
+    """The string a top-level ``$Name = "..."`` line of the script gives."""
+    return re.search(rf'^\${name} = "([^"]*)"', script, re.M).group(1)
+
+
+def test_the_server_bundle_holds_the_installer_the_one_click_scripts_and_a_readme(tmp_path):
+    msi = tmp_path / "dist" / "Sportstrack-0.14.0-x64.msi"
+    msi.parent.mkdir()
+    msi.write_bytes(b"MSI-" * 5000)
+    os.utime(msi, (1767225600, 1767225600))
+    path = server_bundle.bundle(msi)
+    assert path == tmp_path / "dist" / "Sportstrack-Server-0.14.0-x64.zip"
+    top = "Sportstrack-Server-0.14.0-x64"
+    with zipfile.ZipFile(path) as zf:
+        assert zf.testzip() is None
+        assert [i.filename for i in zf.infolist()] == [
+            f"{top}/Install-SportstrackServer.cmd",
+            f"{top}/Install-SportstrackServer.ps1",
+            f"{top}/README.txt",
+            f"{top}/Sportstrack-0.14.0-x64.msi",
+        ]
+        assert zf.getinfo(f"{top}/Sportstrack-0.14.0-x64.msi").compress_type == zipfile.ZIP_STORED
+        assert zf.read(f"{top}/Sportstrack-0.14.0-x64.msi") == msi.read_bytes()
+        texts = {
+            i.filename.rsplit("/", 1)[1]: zf.read(i)
+            for i in zf.infolist()
+            if not i.filename.endswith(".msi")
+        }
+        assert {i.date_time for i in zf.infolist()} == {time.gmtime(1767225600)[:6]}
+    for name, data in texts.items():
+        assert b"\n" not in data.replace(b"\r\n", b""), f"{name}: Windows line endings"
+        data.decode("ascii")
+    readme = texts["README.txt"].decode()
+    for needed in (
+        "Sportstrack-0.14.0-x64.msi",
+        "Install-SportstrackServer.cmd",
+        "-Uninstall",
+        "Unblock",
+        "-Yes",
+    ):
+        assert needed in readme, needed
+    # every option the README shows is one the script has
+    params = set(re.findall(r"\[(?:switch|string|string\[\]|int)\] \$(\w+)", server_script()))
+    shown = set(re.findall(r"^  -(\w+) ", readme, re.M))
+    assert shown and shown <= params, shown - params
+    # the same installer gives the same bundle; a misnamed or missing one gives none
+    again = server_bundle.bundle(msi, tmp_path / "again")
+    assert again.read_bytes() == path.read_bytes()
+    misnamed = tmp_path / "installer.msi"
+    misnamed.write_bytes(b"MSI")
+    with pytest.raises(SystemExit, match=re.escape("Sportstrack-<version>-x64.msi")):
+        server_bundle.bundle(misnamed, tmp_path)
+    with pytest.raises(SystemExit, match="no installer"):
+        server_bundle.bundle(tmp_path / "Sportstrack-1.0.0-x64.msi")
+
+
+def test_the_build_ends_with_the_server_bundle():
+    source = (WINDOWS / "build_msi.py").read_text()
+    build = source[source.index("def build(") : source.index("def parse_args(")]
+    assert build.index("wix_build(") < build.index("server_bundle.bundle(out)")
+    assert "Sportstrack-Server-*.zip" in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+
+def test_the_server_installer_names_the_services_and_the_programs_things_as_they_are(product):
+    from sportstrack.backend import paths, service, winservice
+
+    script = server_script()
+    assert ps_value(script, "ServiceName") == service.WINDOWS_SERVICE
+    assert ps_value(script, "ProductName") == product.find("w:Package", NS).get("Name")
+    # the service's program: the .msi puts it in the python folder of the installation
+    exe = product.find(".//w:File[@Id='ServiceExeFile']", NS)
+    folder = product.find(".//w:Directory[@Id='PYTHONFOLDER']", NS).get("Name")
+    assert ps_value(script, "ServiceExe") == f"{folder}\\{exe.get('Name')}"
+    assert product.find(".//w:ServiceInstall", NS).get("Account") == "NT AUTHORITY\\LocalService"
+    assert (
+        ps_value(script, "LocalService") == "*S-1-5-19"
+    )  # (LocalService's SID: "LS" in the folder's SDDL)
+    # the settings file, and the token the service keeps beside it
+    env = {"ProgramData": "C:\\ProgramData"}
+    assert (
+        service.windows_settings_file(env)
+        == Path("C:\\ProgramData") / "Sportstrack" / "sportstrack.env"
+    )
+    assert 'Join-Path $env:ProgramData "Sportstrack"' in script and '"sportstrack.env"' in script
+    folders = dict(env)
+    home = winservice.service_folders(folders)
+    assert home == Path("C:\\ProgramData") / "Sportstrack"
+    assert Path(folders["SPORTSTRACK_CONFIG_DIR"]) == home / "config"
+    assert paths.token_file({"SPORTSTRACK_CONFIG_DIR": "c"}) == Path("c") / "token"
+    assert '"config\\token"' in script
+    assert re.search(r"\[int\] \$Port = (\d+)", script).group(1) == str(
+        paths.BackendSettings().port
+    )
+    assert (
+        "ADDLOCAL=ALL" in script
+        and product.find(".//w:Directory[@Id='INSTALLFOLDER']", NS) is not None
+    )
+
+
+def test_the_server_installer_runs_commands_the_program_has():
+    from sportstrack import cli
+    from sportstrack.backend import doctor
+
+    script = server_script()
+    checks = re.findall(r'"(\w+)"', re.search(r"^\$Checks = @\((.*)\)$", script, re.M).group(1))
+    assert (
+        set(checks) <= set(doctor.CHECKS) and "port" not in checks
+    )  # (the running service holds the port)
+    parser = cli.build_parser()
+    calls = re.findall(r"-m sportstrack ([^\r\n]+)", script)
+    assert {c.split()[0] for c in calls} == {"health", "doctor", "token"}
+    for call in calls:
+        args = (
+            call.replace("2>$null", "")
+            .replace("$ReadyWait", "180")
+            .replace("$SettingsFile", "x.env")
+        )
+        args = args.replace("@checkArgs", " ".join(f"--check {c}" for c in checks))
+        parser.parse_args(args.split())
+    assert '-c "from sportstrack.backend import winservice; winservice.prepare()"' in script
+    from sportstrack.backend import winservice
+
+    assert callable(winservice.prepare)
+
+
+def test_the_server_installer_sets_settings_the_backend_reads_where_the_defaults_show_them():
+    from sportstrack.backend import winservice
+
+    keys = set(re.findall(r'Set-Setting \$lines "(SPORTSTRACK_[A-Z_]+)"', server_script()))
+    assert keys == {
+        "SPORTSTRACK_HOST", "SPORTSTRACK_PORT", "SPORTSTRACK_ALLOW_HOSTS", "SPORTSTRACK_SESSIONS_DIR",
+        "SPORTSTRACK_AUTOSTART",
+    }  # fmt: skip
+    documented = set(
+        re.findall(r"`(SPORTSTRACK_[A-Z_]+)`", (ROOT / "docs" / "backend.md").read_text())
+    )
+    assert keys <= documented
+    # the service's default settings have each as a line (or a commented-out example) to change in place
+    for key in keys:
+        assert re.search(rf"^(# )?{key}=", winservice.DEFAULT_SETTINGS, re.M), key
+
+
+def test_the_server_installers_options_are_documented_and_reach_it_from_a_double_click():
+    script = server_script()
+    params = re.findall(
+        r"\[(?:switch|string|string\[\]|int)\] \$(\w+)",
+        script[: script.index("$ErrorActionPreference")],
+    )
+    helped = re.findall(r"^\.PARAMETER (\w+)$", script, re.M)
+    assert params and sorted(params) == sorted(helped)
+    command = (WINDOWS / "Install-SportstrackServer.cmd").read_text()
+    assert '-File "%~dp0Install-SportstrackServer.ps1" %options%' in command
+    assert 'if "%~1"=="" set "options=-Pause"' in command
+    assert "-Verb RunAs" in script  # (it asks for administrator rights itself)

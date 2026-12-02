@@ -42,7 +42,8 @@ REQUIRED = (  # without any of these the build fails: a kit without them is not 
     "packaging/windows/build_msi.py", "packaging/windows/wixgen.py", "packaging/windows/Sportstrack.wxs",
     "packaging/windows/license.rtf", "packaging/windows/banner.bmp", "packaging/windows/dialog.bmp",
     "packaging/windows/build-installer.ps1", "packaging/windows/Build-Installer.cmd",
-    "packaging/windows/smoke-test.ps1",
+    "packaging/windows/smoke-test.ps1", "packaging/windows/server_bundle.py",
+    "packaging/windows/Install-SportstrackServer.cmd", "packaging/windows/Install-SportstrackServer.ps1",
 )  # fmt: skip
 CRLF = (
     ".cmd",
@@ -76,6 +77,9 @@ Build it
    compresses it into one installer. That takes 10 to 30 minutes.
 5. The installer is dist\\Sportstrack-{version}-x64.msi. Open it to install, or run:
        msiexec /i dist\\Sportstrack-{version}-x64.msi
+   For Windows Server there is also dist\\Sportstrack-Server-{version}-x64.zip: copy it to the server,
+   extract it and double-click Install-SportstrackServer.cmd - it installs the backend as a service the
+   network uses (firewall, access token and all).
 
 Needs: 64-bit Windows 10 (version 1809 or later, for winget) or 11, the internet, about 6 GB of free disk
 space. Installing the prerequisites asks for administrator rights; the build itself does not.
@@ -98,7 +102,8 @@ What is in here
 ---------------
   Build-Installer.cmd        the one-click build (runs packaging\\windows\\build-installer.ps1)
   packaging\\windows\\         the installer's sources: build_msi.py (the build), wixgen.py, Sportstrack.wxs,
-                             the licence and the art, build-installer.ps1, smoke-test.ps1
+                             the licence and the art, build-installer.ps1, smoke-test.ps1, and the
+                             Windows Server installer (Install-SportstrackServer.cmd, server_bundle.py)
   src\\, pyproject.toml       Sportstrack itself, which the build puts into the installer
   docs\\windows.md            Sportstrack on Windows: installing, the background service, cameras, building
   README.md, CHANGELOG.md    the project's introduction and its changes

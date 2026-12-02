@@ -173,4 +173,9 @@ if ($Test) {
 Step "Done"
 Write-Host "    $($msi.FullName)  ($([math]::Round($msi.Length / 1MB)) MB)"
 Write-Host "    Install it by opening it, or: msiexec /i `"$($msi.FullName)`""
+$server = Get-ChildItem (Join-Path $root "dist") -Filter "Sportstrack-Server-*-x64.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
+if ($server) {
+    Write-Host "    For Windows Server: $($server.FullName)"
+    Write-Host "    (copy it to the server, extract it, double-click Install-SportstrackServer.cmd)"
+}
 Write-Host "    (the build's work folder, $work, can be deleted)"
