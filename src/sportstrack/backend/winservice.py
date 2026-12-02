@@ -61,9 +61,9 @@ def service_home(environ: MutableMapping[str, str] | None = None) -> Path:
     return windows_settings_file(dict(os.environ if environ is None else environ)).parent
 
 
-def prepare(environ: MutableMapping[str, str] | None = None) -> Path:
-    """Point the backend at the service's folders (unless something says otherwise), make sure they exist, and
-    return its settings file - written with the defaults when there is none yet."""
+def service_folders(environ: MutableMapping[str, str] | None = None) -> Path:
+    """Point the backend at the service's folders - its settings file names none: the access token, the cache and
+    the sessions are in ``%ProgramData%\\Sportstrack`` - unless something says otherwise.  Returns that folder."""
     env = os.environ if environ is None else environ
     home = service_home(env)
     for key, value in (
@@ -73,6 +73,13 @@ def prepare(environ: MutableMapping[str, str] | None = None) -> Path:
         ("SPORTSTRACK_SESSIONS_DIR", home / "sessions"),
     ):
         env.setdefault(key, str(value))
+    return home
+
+
+def prepare(environ: MutableMapping[str, str] | None = None) -> Path:
+    """Point the backend at the service's folders, make sure they exist, and return its settings file - written
+    with the defaults when there is none yet."""
+    home = service_folders(environ)
     home.mkdir(parents=True, exist_ok=True)
     settings = home / "sportstrack.env"
     if not settings.exists():
@@ -196,4 +203,4 @@ def run(serve_fn: Callable[[threading.Event, Callable[..., object]], int] = serv
     return int(outcome["code"])
 
 
-__all__ = ["DEFAULT_SETTINGS", "prepare", "run", "serve", "service_home"]
+__all__ = ["DEFAULT_SETTINGS", "prepare", "run", "serve", "service_folders", "service_home"]

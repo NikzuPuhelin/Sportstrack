@@ -30,7 +30,19 @@ def _load_env_file(args: argparse.Namespace) -> bool:
     except OSError as exc:
         print(f"error: cannot read {path}: {exc}", file=sys.stderr)
         return False
+    _windows_service_folders(path)
     return True
+
+
+def _windows_service_folders(path: str) -> None:
+    """The Windows service's settings file names no folders (the service puts its token, cache and sessions in
+    ``%ProgramData%\\Sportstrack``): a command run by an administrator with that file looks there too, not in the
+    administrator's own folders."""
+    from . import service, winservice
+
+    with contextlib.suppress(OSError):
+        if Path(path).resolve() == service.windows_settings_file().resolve():
+            winservice.service_folders(os.environ)
 
 
 def _settings(args: argparse.Namespace) -> BackendSettings | None:

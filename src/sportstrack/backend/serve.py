@@ -133,7 +133,8 @@ def access_link(settings: BackendSettings, token: str | None, host: str | None =
 def parse_env_file(path: str | Path) -> dict[str, str]:
     """``KEY=value`` lines of a service's environment file (what systemd's ``EnvironmentFile=`` reads)."""
     out: dict[str, str] = {}
-    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+    # (utf-8-sig: a byte-order mark - Notepad, PowerShell 5.1 - is not part of the first line)
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or line.startswith(("#", ";")) or "=" not in line:
             continue

@@ -202,6 +202,36 @@ def test_token_command(tmp_path, capsys, hermetic):
     assert "cannot read" in capsys.readouterr().err
 
 
+def test_with_the_windows_services_settings_file_the_services_token_is_found(
+    tmp_path, capsys, hermetic, monkeypatch
+):
+    # an administrator's command with C:\ProgramData\Sportstrack\sportstrack.env looks in the service's folders
+    # (that file names none), not in the administrator's own
+    folders = ("SPORTSTRACK_CONFIG_DIR", "SPORTSTRACK_DATA_DIR", "SPORTSTRACK_CACHE_DIR")
+    for var in (*folders, "SPORTSTRACK_SESSIONS_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "admin-config"))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "ProgramData"))
+    home = tmp_path / "ProgramData" / "Sportstrack"
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "token").write_text("svc-token\n")
+    settings = home / "sportstrack.env"
+    bom = b"\xef\xbb\xbf"  # (as Notepad or PowerShell 5.1 may save it)
+    settings.write_bytes(bom + b"SPORTSTRACK_HOST=0.0.0.0\r\nSPORTSTRACK_PORT=9100\r\n")
+    args = ["token", "--url", "--env-file", str(settings), "--link-host", "srv01.corp.example"]
+    assert cli.main(args) == 0
+    assert capsys.readouterr().out.strip() == "http://srv01.corp.example:9100/?token=svc-token"
+    assert os.environ["SPORTSTRACK_SESSIONS_DIR"] == str(home / "sessions")
+    # any other settings file is only what it says
+    for var in (*folders, "SPORTSTRACK_SESSIONS_DIR"):
+        os.environ.pop(var, None)
+    other = tmp_path / "other.env"
+    other.write_text("SPORTSTRACK_HOST=0.0.0.0\n")
+    assert cli.main(["token", "--env-file", str(other)]) == 1
+    assert "no token yet" in capsys.readouterr().err
+    assert "SPORTSTRACK_CONFIG_DIR" not in os.environ
+
+
 def test_token_link_for_a_name_in_dns(tmp_path, capsys, hermetic):
     tfile = tmp_path / "tok"
     tfile.write_text("abc123\n")
