@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0
+
+- **A one-click backend installer for Windows Server**: `Sportstrack-Server-<version>-x64.zip` - the build writes it
+  next to the `.msi`, CI attaches it to each release - holds the `.msi` and `Install-SportstrackServer.cmd`. A
+  double-click (or `Install-SportstrackServer.ps1 -Yes`, unattended) checks the server (Windows Server 2016 or newer),
+  installs or updates the program and its service, sets the service up for the network (address, port, the server's
+  names, optionally a sessions folder and autostart), opens the port in Windows Firewall for the service's program only,
+  waits until it is ready, runs the readiness checks and prints the sign-in links; `-Uninstall` removes it. Without an
+  `.msi` at hand it takes the latest release's, its SHA-256 checked. Guide: `docs/windows.md#windows-server`.
+- `sportstrack token --url --env-file "%ProgramData%\Sportstrack\sportstrack.env"` - and `doctor` and `models` with
+  that file - look in the Windows service's own folders: they looked in the administrator's and found no token. A
+  settings file saved with a byte-order mark (Notepad, PowerShell 5.1) is read the same.
+
 ## 0.13.1
 
 - **A build kit for the Windows installer**: `packaging/windows/make_kit.py` packs every file the build needs into one

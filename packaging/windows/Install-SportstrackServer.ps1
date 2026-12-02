@@ -124,6 +124,7 @@ function Start-Elevated {
             if ($entry.Value.IsPresent) { $argList += "-$($entry.Key)" }
         } else {
             $text = (@($entry.Value) | ForEach-Object { "$_" }) -join ","
+            if ($text.EndsWith("\")) { $text += "\" }   # (D:\x\ before a closing quote would escape it)
             $argList += "-$($entry.Key)"
             $argList += "`"$text`""
         }

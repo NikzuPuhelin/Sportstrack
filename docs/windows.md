@@ -29,11 +29,11 @@ below); delete those folders yourself if you want them gone.
 ### For administrators: silent installs
 
 ```powershell
-msiexec /i Sportstrack-0.13.1-x64.msi /qn                                  # the default features
-msiexec /i Sportstrack-0.13.1-x64.msi /qn ADDLOCAL=ALL                     # ... and the background service
-msiexec /i Sportstrack-0.13.1-x64.msi /qn INSTALLFOLDER="D:\Apps\Sportstrack" /l*v install.log
-msiexec /i Sportstrack-0.13.1-x64.msi /qn ADDLOCAL=Service                 # add the service later (REMOVE=Service: take it away)
-msiexec /x Sportstrack-0.13.1-x64.msi /qn                                  # remove
+msiexec /i Sportstrack-0.14.0-x64.msi /qn                                  # the default features
+msiexec /i Sportstrack-0.14.0-x64.msi /qn ADDLOCAL=ALL                     # ... and the background service
+msiexec /i Sportstrack-0.14.0-x64.msi /qn INSTALLFOLDER="D:\Apps\Sportstrack" /l*v install.log
+msiexec /i Sportstrack-0.14.0-x64.msi /qn ADDLOCAL=Service                 # add the service later (REMOVE=Service: take it away)
+msiexec /x Sportstrack-0.14.0-x64.msi /qn                                  # remove
 ```
 
 The features are `Main`, `Path` and `Service`. The package is a standard per-machine MSI with a fixed UpgradeCode, so it
@@ -90,6 +90,62 @@ Get-Content "$env:ProgramData\Sportstrack\logs\sportstrack.log" -Tail 50 -Wait
 
 The service is a copy of the program's own `python.exe` (`sportstrack-service.exe`) that speaks Windows' service protocol
 itself - no service wrapper, no .NET. `sportstrack service install` is the installer's job on Windows (the feature above).
+
+## Windows Server
+
+**`Sportstrack-Server-<version>-x64.zip`** makes Sportstrack a server's backend in one run: the tracking engine, the web
+interface and the API, as a Windows service that the other computers on the network open in a browser. The build writes
+it next to the `.msi` and CI attaches it to each release. Copy it to the server, *Unblock* it (right-click, Properties)
+and extract it, double-click **`Install-SportstrackServer.cmd`** and allow administrator rights. It:
+
+1. checks the server: 64-bit Windows Server 2016 (build 14393) or newer, Server Core included, or Windows 10 / 11; and
+   that the port is free (or Sportstrack's own);
+2. installs or updates the `.msi` with every feature (`ADDLOCAL=ALL`): the program, the `sportstrack` command and the
+   background service (LocalService, started at boot, restarted when it fails). The `.msi` is the one next to the
+   script, else the newest in `dist\` of a checkout, else the latest release's from GitHub, its SHA-256 checked against
+   the release;
+3. changes the service's settings in place (`C:\ProgramData\Sportstrack\sportstrack.env`, everything else kept):
+   `SPORTSTRACK_HOST=0.0.0.0`, the port, `SPORTSTRACK_ALLOW_HOSTS` with the server's computer name and DNS name, and on
+   request `SPORTSTRACK_SESSIONS_DIR` (the service account is given write access there) and `SPORTSTRACK_AUTOSTART=1`;
+4. adds a Windows Firewall rule (group *Sportstrack*) for the port and the service's program only, for the Domain and
+   Private profiles; when a Group Policy refuses it, it says so and goes on;
+5. restarts the service, waits until it answers ready (`/readyz`), runs the readiness checks, and prints the sign-in
+   links for the server's names and addresses (they carry the access token: keep them private).
+
+Unattended - an administrator PowerShell, PowerShell remoting, a deployment tool:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-SportstrackServer.ps1 -Yes -SessionsDir D:\Sportstrack\sessions -RemoteAddress LocalSubnet
+```
+
+| Option | |
+|---|---|
+| `-Port 8765` | the port |
+| `-Listen 127.0.0.1` | this server only, behind a reverse proxy: no firewall rule, no token |
+| `-AllowHost replay.example.com` | more names browsers reach it by (DNS aliases, a proxy's public name), comma separated |
+| `-SessionsDir D:\Sportstrack\sessions` | the sessions on another disk |
+| `-Autostart` | track by itself on every camera and stream that is connected |
+| `-FirewallProfile Domain,Private` | the firewall profiles the port is opened for (`Any`: all) |
+| `-RemoteAddress Any` | who may connect: `LocalSubnet`, addresses and ranges (`10.0.0.0/8,192.168.1.0/24`) |
+| `-NoFirewall` | leave Windows Firewall alone (a Group Policy or another firewall manages it) |
+| `-InstallFolder D:\Apps\Sportstrack` | where the program goes on a first install |
+| `-Msi PATH` | the installer to install |
+| `-Uninstall` (`-RemoveData`) | remove the program, the service and the firewall rule (and `C:\ProgramData\Sportstrack`) |
+| `-Yes` | ask nothing |
+
+**Updating**: run `Install-SportstrackServer.cmd` from a newer bundle; the settings, the access token and the sessions
+stay. **The link again**: `sportstrack token --url --env-file "$env:ProgramData\Sportstrack\sportstrack.env"` in an
+administrator PowerShell.
+
+* **HTTPS**: the backend speaks plain HTTP, and the token travels in it. On a network you do not trust, or from the
+  internet, put a reverse proxy with a certificate in front (IIS with URL Rewrite and ARR, Caddy, nginx), install with
+  `-Listen 127.0.0.1 -AllowHost its-public-name`, and open only the proxy's port.
+* **Who may connect**: the firewall rule is for the service's program and the port only; narrow it with
+  `-RemoteAddress`. The token is kept in `C:\ProgramData\Sportstrack\config\token`, which administrators and the
+  service may read, nobody else.
+* **Sessions on a network share**: LocalService has no network credentials. Keep the sessions on a local disk, or run
+  the service as a domain account (or gMSA) that may write to the share.
+* **CPU only**: the installer has PyTorch for the CPU; a server's GPU is not used by the tracking.
 
 ## NVIDIA GPUs
 
@@ -155,7 +211,7 @@ secret before the build.
 
 CI builds the installer on every push to `main`, installs it on a Windows machine, uses it (the packages, a model on the
 CPU, `doctor`, a tracking run), adds the service and checks that it answers, removes everything, and keeps the `.msi` as an
-artifact; on a version tag (`v0.13.1`) it is attached to the release.
+artifact; on a version tag (`v0.14.0`) it is attached to the release.
 
 ## Licences
 
@@ -177,5 +233,7 @@ deepest path is 151 characters below the payload folder.
 
 **Not checked here**: anything on Windows itself - the installer was not built (WiX runs on Windows) or installed, the
 DirectShow and service code did not run on Windows, no camera was opened through DirectShow, and the one-click build
-(`build-installer.ps1`, `Build-Installer.cmd`) was reviewed and its rules tested, but not run. CI does all of that on a
+(`build-installer.ps1`, `Build-Installer.cmd`) and the Windows Server installer (`Install-SportstrackServer.ps1`) were
+reviewed and tested against the program - the commands they run, the settings they write, the service's program and
+token, the bundle - but not run. CI does all of that on a
 Windows machine (the `windows` and `msi` jobs); until it has passed there, treat the installer as untested.

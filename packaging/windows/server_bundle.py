@@ -48,12 +48,12 @@ Unattended (an administrator PowerShell, or PowerShell remoting)
   -Port 8765                         the port
   -Listen 127.0.0.1                  this server only (behind a reverse proxy) instead of every network
   -AllowHost replay.example.com      more names browsers use (DNS aliases, a proxy's public name)
-  -SessionsDir D:\\Sportstrack\\sessions keep the sessions on another disk
+  -SessionsDir D:\\Sessions           keep the sessions on another disk
   -Autostart                         track by itself on every camera and stream that is connected
   -FirewallProfile Domain,Private    the firewall profiles the port is opened for (Any: all)
   -RemoteAddress LocalSubnet         who may connect (default Any; addresses and ranges work too)
   -NoFirewall                        leave Windows Firewall alone (a Group Policy manages it)
-  -InstallFolder D:\\Apps\\Sportstrack  where the program goes on a first install
+  -InstallFolder D:\\Apps\\Sportstrack where the program goes on a first install
 
 Update: run Install-SportstrackServer.cmd from a newer bundle - settings, access token and sessions stay.
 Remove: Install-SportstrackServer.cmd -Uninstall  (add -RemoveData to delete C:\\ProgramData\\Sportstrack too)

@@ -9,7 +9,9 @@ The Python package and the command are called **`sportstrack`**. [What it does, 
 **On Windows** (64-bit Windows 10 1809 or 11): download `Sportstrack-<version>-x64.msi` from the
 [releases](https://github.com/NikzuPuhelin/Sportstrack/releases) and open it - it contains everything (the program, its
 own Python, the packages, the model files) and puts *Sportstrack* in the Start menu: **[docs/windows.md](docs/windows.md)**.
-The steps below are for Linux.
+**On Windows Server**: `Sportstrack-Server-<version>-x64.zip` from the releases - extract it and double-click
+`Install-SportstrackServer.cmd`: the backend as a service the network uses, firewall and access token included
+([Windows Server](docs/windows.md#windows-server)). The steps below are for Linux.
 
 **You need:** Linux (the main platform; [macOS](#other-systems) below), **Python 3.10 or newer** (the tests run on
 3.10 - 3.13), `git`, and an internet connection for the install. **Optional:** an NVIDIA GPU (much faster tracking; needed
@@ -784,7 +786,8 @@ src/sportstrack/
                 video follow the data?), preview, cli
 packaging/      install.sh (installer + uninstaller), uninstall.sh;  windows/ (the MSI: build_msi.py, wixgen.py, Sportstrack.wxs,
                 smoke-test.ps1; Build-Installer.cmd + build-installer.ps1, the one-click build; make_kit.py, the build
-                kit);  Dockerfile, docker-compose.yml, Makefile (top level)
+                kit; Install-SportstrackServer.cmd + .ps1 and server_bundle.py, the Windows Server installer);
+                Dockerfile, docker-compose.yml, Makefile (top level)
 configs/        default.yaml (spec values), rig.example.yaml, live_rig.example.yaml, field_landmarks.tennis.example.json
 tests/          unit + end-to-end + real-video-file integration tests
 ```
